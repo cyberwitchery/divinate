@@ -406,3 +406,113 @@ fn a_collection_can_leave_out_the_files_of_each_merge_request() {
         )
     );
 }
+
+#[test]
+fn a_branch_is_checked_for_its_settings_on_gitlab() {
+    let mut responses = project(3);
+    let main = |responses: &Responses| {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("process.yaml");
+        fs::write(
+            &path,
+            "process: p\nbranches:\n  - name: fresh\n    setting: stale approvals dismissed\n  - name: admins\n    setting: admins included\n  - name: history\n    setting: force pushes blocked\n",
+        )
+        .unwrap();
+        let (collection, _) = collect(responses);
+        let report = process::check(&process::load(&path).unwrap(), &collection, &[]).unwrap();
+        assert_eq!(
+            report.branches[0].item,
+            "gitlab:example/platform/service@main"
+        );
+        report.branches[0].outcomes.clone()
+    };
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Broken("no review is required".into()),
+            Outcome::CannotTell(
+                "gitlab records nothing about whether its rules apply to admins".into()
+            ),
+            Outcome::Broken("the branch is not protected".into()),
+        ]
+    );
+    // the protected branch rule as gitlab returned it for a public project.
+    let rule = |name: &str, force: bool| {
+        format!(
+            r#"{{"id":170276658,"name":"{name}","push_access_levels":[{{"id":219786192,"access_level":40,"access_level_description":"Maintainers","deploy_key_id":null,"user_id":null,"group_id":null}}],"merge_access_levels":[{{"id":179678248,"access_level":40,"access_level_description":"Maintainers","user_id":null,"group_id":null}}],"allow_force_push":{force},"unprotect_access_levels":[],"code_owner_approval_required":false,"inherited":false}}"#
+        )
+    };
+    let protected = format!("{API}/projects/7/protected_branches?per_page=100");
+    responses.insert(
+        protected.clone(),
+        (200, format!("[{}]", rule("main", false))),
+    );
+    responses.insert(
+        format!("{API}/projects/7/approvals"),
+        (
+            200,
+            r#"{"approvals_before_merge":1,"reset_approvals_on_push":true}"#.to_owned(),
+        ),
+    );
+    let labels = |outcomes: Vec<Outcome>| outcomes.iter().map(Outcome::label).collect::<Vec<_>>();
+    assert_eq!(labels(main(&responses)), ["kept", "cannot tell", "kept"]);
+    // resetting approvals means nothing where no review is required.
+    responses.insert(
+        format!("{API}/projects/7/approvals"),
+        (
+            200,
+            r#"{"approvals_before_merge":0,"reset_approvals_on_push":true}"#.to_owned(),
+        ),
+    );
+    assert_eq!(
+        main(&responses)[0],
+        Outcome::Broken("no review is required".into())
+    );
+    // gitlab allows a force push when any rule that matches the branch allows
+    // it.
+    let allowing = Outcome::Broken("a protected branch rule allows force pushes".into());
+    responses.insert(
+        protected.clone(),
+        (
+            200,
+            format!("[{},{}]", rule("main", false), rule("ma*", true)),
+        ),
+    );
+    assert_eq!(main(&responses)[2], allowing);
+    // a rule that does not say leaves it unknown only when no other rule
+    // allows them.
+    let unsaid = rule("m*", false).replace(r#""allow_force_push":false,"#, "");
+    responses.insert(
+        protected.clone(),
+        (200, format!("[{unsaid},{}]", rule("ma*", true))),
+    );
+    assert_eq!(main(&responses)[2], allowing);
+    responses.insert(
+        protected.clone(),
+        (200, format!("[{unsaid},{}]", rule("main", false))),
+    );
+    assert_eq!(
+        main(&responses)[2],
+        Outcome::CannotTell(
+            "a protected branch rule did not say whether force pushes are allowed".into()
+        )
+    );
+    responses.insert(protected, (200, format!("[{}]", rule("*", true))));
+    responses.insert(
+        format!("{API}/projects/7/approvals"),
+        (
+            200,
+            r#"{"approvals_before_merge":1,"reset_approvals_on_push":false}"#.to_owned(),
+        ),
+    );
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Broken("approvals stay after a push".into()),
+            Outcome::CannotTell(
+                "gitlab records nothing about whether its rules apply to admins".into()
+            ),
+            allowing,
+        ]
+    );
+}

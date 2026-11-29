@@ -34,5 +34,7 @@ no verdicts.
   records known vulnerabilities as findings
 - `collect` trusts the certificates in the file `SSL_CERT_FILE` names instead
   of the bundled ones, so it works behind a proxy that re-signs tls
+- a branch rule can ask for a setting with `setting`: `stale approvals
+  dismissed`, `admins included`, or `force pushes blocked`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

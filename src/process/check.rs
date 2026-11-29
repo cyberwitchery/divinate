@@ -7,7 +7,7 @@ use time::{Duration, OffsetDateTime};
 
 use super::{
     duration, By, Contribution, Count, Covered, Found, Measure, Measured, Outcome, Patterns,
-    Process, Report, Row, Rule, Selected, Selection, Step, Target, When,
+    Process, Report, Row, Rule, Selected, Selection, Setting, Step, Target, When,
 };
 use serde_json::{json, Value};
 
@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::model::{aspect, event, kind, relation, Class, Derived, Entity, Interval, Statement};
 use crate::pack::{Asked, NoPacks, Packs, Shape};
 use crate::record::Collection;
+use crate::source;
 use crate::{format_time, parse_time};
 /// check a process that uses no packs against one collection.
 ///
@@ -714,6 +715,11 @@ impl<'a> Index<'a> {
 
     /// one rule for one branch: what its policy requires, or what happened to it.
     fn rule(&self, rule: &Rule, branch: &Entity) -> Outcome {
+        if let Some(setting) = rule.setting {
+            return self
+                .setting(setting, branch)
+                .unwrap_or_else(|unknown| unknown);
+        }
         let (aspect, what) = if rule.approvals.is_some() {
             (aspect::REVIEW_POLICY, "review policy")
         } else if rule.checks.is_some() {
@@ -762,6 +768,136 @@ impl<'a> Index<'a> {
             (None, Some(note)) => Outcome::CannotTell(note.clone()),
             (None, None) => Outcome::Kept,
         }
+    }
+
+    /// whether a branch has a setting, from what the source recorded about
+    /// its protection. the error is the outcome when that cannot be read.
+    fn setting(&self, setting: Setting, branch: &Entity) -> Told {
+        let host = branch.uid.split('/').next().unwrap_or_default();
+        let github = host == source::github::HOST.id;
+        let gitlab = host == source::gitlab::HOST.id;
+        let unrecorded = |what: &str| {
+            let source = if github {
+                "github".to_owned()
+            } else if gitlab {
+                "gitlab".to_owned()
+            } else if host == source::azure::HOST.id {
+                "azure devops".to_owned()
+            } else {
+                format!("the pack {host}")
+            };
+            Err(Outcome::CannotTell(format!(
+                "{source} records nothing about {what}"
+            )))
+        };
+        match setting {
+            Setting::StaleApprovalsDismissed => {
+                let (review, note) = self.branch_reading(branch, aspect::REVIEW_POLICY)?;
+                Ok(stale_dismissed(review, note))
+            }
+            Setting::AdminsIncluded if github => self.admins_included(branch),
+            Setting::AdminsIncluded => unrecorded("whether its rules apply to admins"),
+            Setting::ForcePushesBlocked if github => self.force_pushes_blocked(branch),
+            Setting::ForcePushesBlocked if gitlab => {
+                let (protection, _) = self.branch_reading(branch, aspect::BRANCH_PROTECTION)?;
+                force_pushes_blocked_on_gitlab(protection)
+            }
+            Setting::ForcePushesBlocked => unrecorded("whether force pushes are allowed"),
+        }
+    }
+
+    /// on github, whether classic protection binds admins. a ruleset has a
+    /// bypass list that is not read, so a branch that rulesets also govern
+    /// cannot be kept on this alone.
+    fn admins_included(&self, branch: &Entity) -> Told {
+        let (protection, _) = self.branch_reading(branch, aspect::BRANCH_PROTECTION)?;
+        let protected = protection["protected"] == Value::Bool(true);
+        if protected {
+            match protection["settings"]["enforce_admins"]["enabled"].as_bool() {
+                Some(true) => {}
+                Some(false) => {
+                    return Ok(Outcome::Broken(
+                        "branch protection does not apply to admins".into(),
+                    ))
+                }
+                None => {
+                    return Err(Outcome::CannotTell(
+                        "branch protection did not say whether it applies to admins".into(),
+                    ))
+                }
+            }
+        }
+        let (rules, _) = self.branch_reading(branch, aspect::BRANCH_RULES)?;
+        Ok(
+            if rules["rules"]
+                .as_array()
+                .is_some_and(|rules| !rules.is_empty())
+            {
+                Outcome::CannotTell(
+                    "rulesets govern it, and who may bypass them is not read".into(),
+                )
+            } else if protected {
+                Outcome::Kept
+            } else {
+                Outcome::Broken("the branch is not protected".into())
+            },
+        )
+    }
+
+    /// on github, whether classic protection or a ruleset blocks force
+    /// pushes. github applies both, so either one blocking them is enough.
+    fn force_pushes_blocked(&self, branch: &Entity) -> Told {
+        let protection = self.branch_reading(branch, aspect::BRANCH_PROTECTION);
+        let rules = self.branch_reading(branch, aspect::BRANCH_RULES);
+        let classic = protection.as_ref().ok().map(|(protection, _)| {
+            if protection["protected"] == Value::Bool(true) {
+                protection["settings"]["allow_force_pushes"]["enabled"]
+                    .as_bool()
+                    .map(|allowed| !allowed)
+            } else {
+                Some(false)
+            }
+        });
+        let ruleset = rules.as_ref().ok().map(|(rules, _)| {
+            rules["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|rule| rule["type"] == "non_fast_forward")
+        });
+        if classic == Some(Some(true)) || ruleset == Some(true) {
+            return Ok(Outcome::Kept);
+        }
+        protection?;
+        rules?;
+        if classic == Some(None) {
+            return Err(Outcome::CannotTell(
+                "branch protection did not say whether force pushes are allowed".into(),
+            ));
+        }
+        Ok(Outcome::Broken(
+            "neither branch protection nor a ruleset blocks force pushes".into(),
+        ))
+    }
+
+    /// what a branch statement holds and its note, or why that cannot be told.
+    fn branch_reading(
+        &self,
+        branch: &Entity,
+        aspect: &str,
+    ) -> std::result::Result<(&'a Value, Option<&'a String>), Outcome> {
+        let Some(statement) = self.derived.statement(&branch.uid, aspect) else {
+            return Err(Outcome::CannotTell(format!(
+                "its {aspect} was not read in this collection"
+            )));
+        };
+        let Some(value) = statement.reading.value() else {
+            let reason = statement.reading.gap_reason().unwrap_or_default();
+            return Err(Outcome::CannotTell(format!(
+                "its {aspect} could not be read ({reason})"
+            )));
+        };
+        Ok((value, statement.note.as_ref()))
     }
 
     /// one step on the item the event must be on.
@@ -1131,6 +1267,75 @@ fn each_named(
 
 fn at(event: &Entity) -> Result<OffsetDateTime> {
     parse_time(event.occurred_at.as_deref().unwrap_or_default())
+}
+
+/// an outcome, or why it cannot be told.
+type Told = std::result::Result<Outcome, Outcome>;
+
+/// on gitlab, whether the protected branch rules that match a branch block
+/// force pushes. gitlab allows them when any one of those rules does.
+fn force_pushes_blocked_on_gitlab(protection: &Value) -> Told {
+    let allowed = protection["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|rule| rule["allow_force_push"].as_bool())
+        .collect::<Vec<_>>();
+    if allowed.is_empty() {
+        return Ok(Outcome::Broken("the branch is not protected".into()));
+    }
+    if allowed.contains(&Some(true)) {
+        return Ok(Outcome::Broken(
+            "a protected branch rule allows force pushes".into(),
+        ));
+    }
+    if allowed.contains(&None) {
+        return Err(Outcome::CannotTell(
+            "a protected branch rule did not say whether force pushes are allowed".into(),
+        ));
+    }
+    Ok(Outcome::Kept)
+}
+
+/// whether a review policy has stale approvals dismissed: on gitlab by a
+/// project setting when a review is required, elsewhere by any requirement,
+/// since dismissing an approval takes it away from every requirement.
+fn stale_dismissed(review: &Value, note: Option<&String>) -> Outcome {
+    let requirements = review["requirements"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let found = match review.get("settings") {
+        // a project setting means nothing on a branch that requires no review.
+        Some(_) if requirements.is_empty() => Vec::new(),
+        Some(settings) => vec![settings["reset_approvals_on_push"].as_bool()],
+        None => requirements
+            .iter()
+            .map(|requirement| {
+                requirement
+                    .get("dismiss_stale_reviews")
+                    .or_else(|| requirement.get("reset_approvals_on_push"))
+                    .and_then(Value::as_bool)
+            })
+            .collect(),
+    };
+    if found.contains(&Some(true)) {
+        return Outcome::Kept;
+    }
+    if found.contains(&None) {
+        return Outcome::CannotTell(
+            "the review policy did not say whether stale approvals are dismissed".into(),
+        );
+    }
+    // nothing found where more may be required is not a finding of nothing.
+    if let Some(note) = note {
+        return Outcome::CannotTell(note.clone());
+    }
+    Outcome::Broken(if found.is_empty() {
+        "no review is required".into()
+    } else {
+        "approvals stay after a push".into()
+    })
 }
 
 fn at_least(required: u64, needed: u64, what: &str) -> Outcome {

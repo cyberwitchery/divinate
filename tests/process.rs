@@ -1066,6 +1066,178 @@ fn the_new_keys_are_refused_where_they_cannot_be_checked() {
     );
 }
 
+const SETTINGS: &str = r"
+process: branch settings
+branches:
+  - name: fresh approvals
+    setting: stale approvals dismissed
+  - name: admins bound
+    setting: admins included
+  - name: history kept
+    setting: force pushes blocked
+";
+
+#[test]
+fn a_branch_rule_names_one_setting_in_words() {
+    let process = definition(SETTINGS).unwrap();
+    let settings = process
+        .branches
+        .iter()
+        .map(|rule| rule.setting.map(process::Setting::words))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        settings,
+        [
+            Some("stale approvals dismissed"),
+            Some("admins included"),
+            Some("force pushes blocked"),
+        ]
+    );
+    let refused = |text: &str, why: &str| {
+        let error = definition(text).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    refused(
+        "process: p\nbranches:\n  - name: r\n    setting: signed commits\n",
+        "`setting` is one of `stale approvals dismissed`, `admins included`, `force pushes blocked`, not \"signed commits\"",
+    );
+    refused(
+        "process: p\nbranches:\n  - name: r\n    setting: admins included\n    approvals: 1\n",
+        "exactly one of `approvals`, `checks`, `without`, and `setting`",
+    );
+}
+
+/// classic protection as github returned it for cyberwitchery/divinate,
+/// with three of its settings in place.
+fn protection(dismiss: bool, admins: bool, force: bool) -> (u16, String) {
+    (
+        200,
+        format!(
+            r#"{{"url":"https://api.github.com/repos/cyberwitchery/divinate/branches/main/protection","required_pull_request_reviews":{{"url":"https://api.github.com/repos/cyberwitchery/divinate/branches/main/protection/required_pull_request_reviews","dismiss_stale_reviews":{dismiss},"require_code_owner_reviews":false,"require_last_push_approval":false,"required_approving_review_count":1}},"required_signatures":{{"url":"https://api.github.com/repos/cyberwitchery/divinate/branches/main/protection/required_signatures","enabled":false}},"enforce_admins":{{"url":"https://api.github.com/repos/cyberwitchery/divinate/branches/main/protection/enforce_admins","enabled":{admins}}},"required_linear_history":{{"enabled":false}},"allow_force_pushes":{{"enabled":{force}}},"allow_deletions":{{"enabled":false}},"block_creations":{{"enabled":false}},"required_conversation_resolution":{{"enabled":false}},"lock_branch":{{"enabled":false}},"allow_fork_syncing":{{"enabled":false}}}}"#
+        ),
+    )
+}
+
+/// the rules of the rulesets github returned for cyberwitchery/divinate.
+const RULESETS: &str = r#"[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"do_not_enforce_on_create":false,"required_status_checks":[{"context":"success","integration_id":15368}]},"ruleset_source_type":"Repository","ruleset_source":"cyberwitchery/divinate","ruleset_id":26609762},{"type":"deletion","ruleset_source_type":"Repository","ruleset_source":"cyberwitchery/divinate","ruleset_id":25620041},{"type":"non_fast_forward","ruleset_source_type":"Repository","ruleset_source":"cyberwitchery/divinate","ruleset_id":25620041}]"#;
+
+#[test]
+fn a_branch_is_checked_for_its_settings_on_github() {
+    let mut responses = repository(3);
+    let main = |responses: &BTreeMap<String, (u16, String)>| {
+        let report = checked_with(SETTINGS, &collect(responses).0);
+        assert_eq!(report.branches[0].item, "github:example/service@main");
+        report.branches[0].outcomes.clone()
+    };
+    // a branch without protection or rulesets has none of them.
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Broken("no review is required".into()),
+            Outcome::Broken("the branch is not protected".into()),
+            Outcome::Broken("neither branch protection nor a ruleset blocks force pushes".into()),
+        ]
+    );
+    let protected = format!("{API}/branches/main/protection");
+    let rulesets = format!("{API}/rules/branches/main?per_page=100");
+    responses.insert(protected.clone(), protection(true, false, false));
+    responses.insert(rulesets.clone(), (200, RULESETS.to_owned()));
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Kept,
+            Outcome::Broken("branch protection does not apply to admins".into()),
+            Outcome::Kept,
+        ]
+    );
+    // admins are bound by classic protection, but a ruleset's bypass list is
+    // not read. a ruleset blocks force pushes that protection allows.
+    responses.insert(protected.clone(), protection(false, true, true));
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Broken("approvals stay after a push".into()),
+            Outcome::CannotTell("rulesets govern it, and who may bypass them is not read".into()),
+            Outcome::Kept,
+        ]
+    );
+    responses.insert(rulesets.clone(), (200, "[]".to_owned()));
+    assert_eq!(
+        main(&responses)
+            .iter()
+            .map(Outcome::label)
+            .collect::<Vec<_>>(),
+        ["broken", "kept", "broken"]
+    );
+    // with the rulesets unread, only what protection itself shows is known.
+    responses.insert(
+        rulesets,
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+        ),
+    );
+    let unread =
+        "its branch rules could not be read (permission denied: HTTP 403: Resource not accessible by integration)";
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::CannotTell(
+                "branch rules could not be read (permission denied: HTTP 403: Resource not accessible by integration), so more may be required".into()
+            ),
+            Outcome::CannotTell(unread.into()),
+            Outcome::CannotTell(unread.into()),
+        ]
+    );
+    responses.insert(protected, protection(true, false, false));
+    assert_eq!(
+        main(&responses)
+            .iter()
+            .map(Outcome::label)
+            .collect::<Vec<_>>(),
+        ["kept", "broken", "kept"]
+    );
+}
+
+/// a source pack whose record has one branch and nothing about it.
+struct Branch;
+
+impl divinate::pack::Packs for Branch {
+    fn call(&self, pack: &str, _: &serde_json::Value) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "entities": [{
+                "uid": format!("{pack}/branch/1"),
+                "class": "scope",
+                "kind": "branch",
+                "native_kind": "branch",
+                "name": format!("{pack}:thing@main"),
+            }],
+            "statements": [],
+        }))
+    }
+}
+
+#[test]
+fn a_setting_a_pack_does_not_record_names_the_pack() {
+    let derived = divinate::pack::source::derive(&Branch, "sample", &[]).unwrap();
+    let collection =
+        record::seal_derived("sample:thing", NOW.into(), NOW.into(), &[], derived, None).unwrap();
+    let report = checked_with(SETTINGS, &collection);
+    assert_eq!(report.branches[0].item, "sample:thing@main");
+    assert_eq!(
+        report.branches[0].outcomes,
+        [
+            Outcome::CannotTell("its review policy was not read in this collection".into()),
+            Outcome::CannotTell(
+                "the pack sample records nothing about whether its rules apply to admins".into()
+            ),
+            Outcome::CannotTell(
+                "the pack sample records nothing about whether force pushes are allowed".into()
+            ),
+        ]
+    );
+}
+
 /// a pack that runs in the test: it answers from what it is shown.
 struct Sample;
 
