@@ -249,13 +249,11 @@ recorded about its protection:
 | `force pushes blocked` | branch protection does not allow force pushes, or a ruleset blocks them | every protected branch rule that matches does not allow force pushes | not recorded |
 
 on github, a branch with neither branch protection nor a ruleset has none of
-them. github applies branch
-protection and rulesets together, so what one of them requires holds even when
-the other could not be read, and anything less is `cannot tell`. divinate does
-not read who may bypass a ruleset, so a branch that a ruleset also applies to
-cannot keep `admins included`. a setting the platform does not record is
-`cannot tell`, and so is a gitlab branch whose matching rules disagree about
-force pushes.
+them. github applies branch protection and rulesets together, so what one of
+them requires holds even when the other could not be read, and anything less
+is `cannot tell`. divinate does not read who may bypass a ruleset, so a branch
+that a ruleset also applies to cannot keep `admins included`. a setting the
+platform does not record is `cannot tell`.
 
 the rules are checked for every branch in the collection, which means the
 default branch of each repository and every branch a pull request was merged

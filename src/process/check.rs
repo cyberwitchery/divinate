@@ -772,25 +772,27 @@ impl<'a> Index<'a> {
     /// whether a branch has a setting, from what the source recorded about
     /// its protection. the error is the outcome when that cannot be read.
     fn setting(&self, setting: Setting, branch: &Entity) -> Told {
-        let platform = match branch.uid.split('/').next() {
-            Some("github.com") => "github",
-            Some("gitlab.com") => "gitlab",
-            _ => "azure devops",
-        };
+        let host = branch.uid.split('/').next().unwrap_or_default();
         let unrecorded = |what: &str| {
+            let source = match host {
+                "github.com" => "github".to_owned(),
+                "gitlab.com" => "gitlab".to_owned(),
+                "dev.azure.com" => "azure devops".to_owned(),
+                pack => format!("the pack {pack}"),
+            };
             Err(Outcome::CannotTell(format!(
-                "{platform} records nothing about {what}"
+                "{source} records nothing about {what}"
             )))
         };
-        match (setting, platform) {
+        match (setting, host) {
             (Setting::StaleApprovalsDismissed, _) => {
                 let (review, note) = self.branch_reading(branch, aspect::REVIEW_POLICY)?;
                 Ok(stale_dismissed(review, note))
             }
-            (Setting::AdminsIncluded, "github") => self.admins_included(branch),
+            (Setting::AdminsIncluded, "github.com") => self.admins_included(branch),
             (Setting::AdminsIncluded, _) => unrecorded("whether its rules apply to admins"),
-            (Setting::ForcePushesBlocked, "github") => self.force_pushes_blocked(branch),
-            (Setting::ForcePushesBlocked, "gitlab") => {
+            (Setting::ForcePushesBlocked, "github.com") => self.force_pushes_blocked(branch),
+            (Setting::ForcePushesBlocked, "gitlab.com") => {
                 let (protection, _) = self.branch_reading(branch, aspect::BRANCH_PROTECTION)?;
                 force_pushes_blocked_on_gitlab(protection)
             }
@@ -1265,7 +1267,7 @@ fn at(event: &Entity) -> Result<OffsetDateTime> {
 type Told = std::result::Result<Outcome, Outcome>;
 
 /// on gitlab, whether the protected branch rules that match a branch block
-/// force pushes. when they disagree, which one holds is not told.
+/// force pushes. gitlab allows them when any one of those rules does.
 fn force_pushes_blocked_on_gitlab(protection: &Value) -> Told {
     let allowed = protection["rules"]
         .as_array()
@@ -1276,25 +1278,17 @@ fn force_pushes_blocked_on_gitlab(protection: &Value) -> Told {
     if allowed.is_empty() {
         return Ok(Outcome::Broken("the branch is not protected".into()));
     }
+    if allowed.contains(&Some(true)) {
+        return Ok(Outcome::Broken(
+            "a protected branch rule allows force pushes".into(),
+        ));
+    }
     if allowed.contains(&None) {
         return Err(Outcome::CannotTell(
             "a protected branch rule did not say whether force pushes are allowed".into(),
         ));
     }
-    Ok(
-        match (
-            allowed.contains(&Some(true)),
-            allowed.contains(&Some(false)),
-        ) {
-            (false, _) => Outcome::Kept,
-            (true, false) => {
-                Outcome::Broken("its protected branch rules allow force pushes".into())
-            }
-            (true, true) => {
-                Outcome::CannotTell("its protected branch rules disagree about force pushes".into())
-            }
-        },
-    )
+    Ok(Outcome::Kept)
 }
 
 /// whether a review policy has stale approvals dismissed: on gitlab by a

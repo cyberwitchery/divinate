@@ -1199,6 +1199,45 @@ fn a_branch_is_checked_for_its_settings_on_github() {
     );
 }
 
+/// a source pack whose record has one branch and nothing about it.
+struct Branch;
+
+impl divinate::pack::Packs for Branch {
+    fn call(&self, pack: &str, _: &serde_json::Value) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({
+            "entities": [{
+                "uid": format!("{pack}/branch/1"),
+                "class": "scope",
+                "kind": "branch",
+                "native_kind": "branch",
+                "name": format!("{pack}:thing@main"),
+            }],
+            "statements": [],
+        }))
+    }
+}
+
+#[test]
+fn a_setting_a_pack_does_not_record_names_the_pack() {
+    let derived = divinate::pack::source::derive(&Branch, "sample", &[]).unwrap();
+    let collection =
+        record::seal_derived("sample:thing", NOW.into(), NOW.into(), &[], derived, None).unwrap();
+    let report = checked_with(SETTINGS, &collection);
+    assert_eq!(report.branches[0].item, "sample:thing@main");
+    assert_eq!(
+        report.branches[0].outcomes,
+        [
+            Outcome::CannotTell("its review policy was not read in this collection".into()),
+            Outcome::CannotTell(
+                "the pack sample records nothing about whether its rules apply to admins".into()
+            ),
+            Outcome::CannotTell(
+                "the pack sample records nothing about whether force pushes are allowed".into()
+            ),
+        ]
+    );
+}
+
 /// a pack that runs in the test: it answers from what it is shown.
 struct Sample;
 

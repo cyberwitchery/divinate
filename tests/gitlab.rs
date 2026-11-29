@@ -458,7 +458,9 @@ fn a_branch_is_checked_for_its_settings_on_gitlab() {
     );
     let labels = |outcomes: Vec<Outcome>| outcomes.iter().map(Outcome::label).collect::<Vec<_>>();
     assert_eq!(labels(main(&responses)), ["kept", "cannot tell", "kept"]);
-    // when rules that match the branch disagree, it is not known which holds.
+    // gitlab allows a force push when any rule that matches the branch allows
+    // it.
+    let allowing = Outcome::Broken("a protected branch rule allows force pushes".into());
     responses.insert(
         protected.clone(),
         (
@@ -466,9 +468,24 @@ fn a_branch_is_checked_for_its_settings_on_gitlab() {
             format!("[{},{}]", rule("main", false), rule("ma*", true)),
         ),
     );
+    assert_eq!(main(&responses)[2], allowing);
+    // a rule that does not say leaves it unknown only when no other rule
+    // allows them.
+    let unsaid = rule("m*", false).replace(r#""allow_force_push":false,"#, "");
+    responses.insert(
+        protected.clone(),
+        (200, format!("[{unsaid},{}]", rule("ma*", true))),
+    );
+    assert_eq!(main(&responses)[2], allowing);
+    responses.insert(
+        protected.clone(),
+        (200, format!("[{unsaid},{}]", rule("main", false))),
+    );
     assert_eq!(
         main(&responses)[2],
-        Outcome::CannotTell("its protected branch rules disagree about force pushes".into())
+        Outcome::CannotTell(
+            "a protected branch rule did not say whether force pushes are allowed".into()
+        )
     );
     responses.insert(protected, (200, format!("[{}]", rule("*", true))));
     responses.insert(
@@ -485,7 +502,7 @@ fn a_branch_is_checked_for_its_settings_on_gitlab() {
             Outcome::CannotTell(
                 "gitlab records nothing about whether its rules apply to admins".into()
             ),
-            Outcome::Broken("its protected branch rules allow force pushes".into()),
+            allowing,
         ]
     );
 }
