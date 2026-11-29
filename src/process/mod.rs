@@ -385,7 +385,8 @@ pub enum Setting {
     StaleApprovalsDismissed,
     /// the rules on the branch apply to admins too.
     AdminsIncluded,
-    /// nobody may force push to the branch.
+    /// a rule on the branch blocks force pushes. who may bypass a github
+    /// ruleset is not read.
     ForcePushesBlocked,
 }
 

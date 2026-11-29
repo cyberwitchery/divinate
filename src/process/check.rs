@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::model::{aspect, event, kind, relation, Class, Derived, Entity, Interval, Statement};
 use crate::pack::{Asked, NoPacks, Packs, Shape};
 use crate::record::Collection;
+use crate::source;
 use crate::{format_time, parse_time};
 /// check a process that uses no packs against one collection.
 ///
@@ -773,30 +774,35 @@ impl<'a> Index<'a> {
     /// its protection. the error is the outcome when that cannot be read.
     fn setting(&self, setting: Setting, branch: &Entity) -> Told {
         let host = branch.uid.split('/').next().unwrap_or_default();
+        let github = host == source::github::HOST.id;
+        let gitlab = host == source::gitlab::HOST.id;
         let unrecorded = |what: &str| {
-            let source = match host {
-                "github.com" => "github".to_owned(),
-                "gitlab.com" => "gitlab".to_owned(),
-                "dev.azure.com" => "azure devops".to_owned(),
-                pack => format!("the pack {pack}"),
+            let source = if github {
+                "github".to_owned()
+            } else if gitlab {
+                "gitlab".to_owned()
+            } else if host == source::azure::HOST.id {
+                "azure devops".to_owned()
+            } else {
+                format!("the pack {host}")
             };
             Err(Outcome::CannotTell(format!(
                 "{source} records nothing about {what}"
             )))
         };
-        match (setting, host) {
-            (Setting::StaleApprovalsDismissed, _) => {
+        match setting {
+            Setting::StaleApprovalsDismissed => {
                 let (review, note) = self.branch_reading(branch, aspect::REVIEW_POLICY)?;
                 Ok(stale_dismissed(review, note))
             }
-            (Setting::AdminsIncluded, "github.com") => self.admins_included(branch),
-            (Setting::AdminsIncluded, _) => unrecorded("whether its rules apply to admins"),
-            (Setting::ForcePushesBlocked, "github.com") => self.force_pushes_blocked(branch),
-            (Setting::ForcePushesBlocked, "gitlab.com") => {
+            Setting::AdminsIncluded if github => self.admins_included(branch),
+            Setting::AdminsIncluded => unrecorded("whether its rules apply to admins"),
+            Setting::ForcePushesBlocked if github => self.force_pushes_blocked(branch),
+            Setting::ForcePushesBlocked if gitlab => {
                 let (protection, _) = self.branch_reading(branch, aspect::BRANCH_PROTECTION)?;
                 force_pushes_blocked_on_gitlab(protection)
             }
-            (Setting::ForcePushesBlocked, _) => unrecorded("whether force pushes are allowed"),
+            Setting::ForcePushesBlocked => unrecorded("whether force pushes are allowed"),
         }
     }
 
@@ -1292,15 +1298,19 @@ fn force_pushes_blocked_on_gitlab(protection: &Value) -> Told {
 }
 
 /// whether a review policy has stale approvals dismissed: on gitlab by a
-/// project setting, elsewhere by any requirement, since dismissing an
-/// approval takes it away from every requirement.
+/// project setting when a review is required, elsewhere by any requirement,
+/// since dismissing an approval takes it away from every requirement.
 fn stale_dismissed(review: &Value, note: Option<&String>) -> Outcome {
+    let requirements = review["requirements"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let found = match review.get("settings") {
+        // a project setting means nothing on a branch that requires no review.
+        Some(_) if requirements.is_empty() => Vec::new(),
         Some(settings) => vec![settings["reset_approvals_on_push"].as_bool()],
-        None => review["requirements"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        None => requirements
+            .iter()
             .map(|requirement| {
                 requirement
                     .get("dismiss_stale_reviews")

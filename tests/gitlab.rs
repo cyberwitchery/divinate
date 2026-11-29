@@ -429,9 +429,7 @@ fn a_branch_is_checked_for_its_settings_on_gitlab() {
     assert_eq!(
         main(&responses),
         [
-            Outcome::CannotTell(
-                "the review policy did not say whether stale approvals are dismissed".into()
-            ),
+            Outcome::Broken("no review is required".into()),
             Outcome::CannotTell(
                 "gitlab records nothing about whether its rules apply to admins".into()
             ),
@@ -453,11 +451,23 @@ fn a_branch_is_checked_for_its_settings_on_gitlab() {
         format!("{API}/projects/7/approvals"),
         (
             200,
-            r#"{"approvals_before_merge":0,"reset_approvals_on_push":true}"#.to_owned(),
+            r#"{"approvals_before_merge":1,"reset_approvals_on_push":true}"#.to_owned(),
         ),
     );
     let labels = |outcomes: Vec<Outcome>| outcomes.iter().map(Outcome::label).collect::<Vec<_>>();
     assert_eq!(labels(main(&responses)), ["kept", "cannot tell", "kept"]);
+    // resetting approvals means nothing where no review is required.
+    responses.insert(
+        format!("{API}/projects/7/approvals"),
+        (
+            200,
+            r#"{"approvals_before_merge":0,"reset_approvals_on_push":true}"#.to_owned(),
+        ),
+    );
+    assert_eq!(
+        main(&responses)[0],
+        Outcome::Broken("no review is required".into())
+    );
     // gitlab allows a force push when any rule that matches the branch allows
     // it.
     let allowing = Outcome::Broken("a protected branch rule allows force pushes".into());
@@ -492,7 +502,7 @@ fn a_branch_is_checked_for_its_settings_on_gitlab() {
         format!("{API}/projects/7/approvals"),
         (
             200,
-            r#"{"approvals_before_merge":0,"reset_approvals_on_push":false}"#.to_owned(),
+            r#"{"approvals_before_merge":1,"reset_approvals_on_push":false}"#.to_owned(),
         ),
     );
     assert_eq!(
