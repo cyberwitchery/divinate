@@ -226,6 +226,8 @@ branches:
     checks: 1
   - name: no direct updates
     without: [push, force push]
+  - name: history kept
+    setting: force pushes blocked
 ```
 
 every rule has a `name` and exactly one of these:
@@ -235,6 +237,25 @@ every rule has a `name` and exactly one of these:
 | `approvals` | the branch requires at least this many approvals before a merge |
 | `checks` | the branch requires at least this many checks before a merge |
 | `without` | none of these events happened on the branch in the period |
+| `setting` | the branch has this setting, one of those below |
+
+`setting` names one setting of the branch, read from what the platform
+recorded about its protection:
+
+| setting | github | gitlab | azure devops |
+|---|---|---|---|
+| `stale approvals dismissed` | a review requirement of branch protection or a ruleset dismisses stale reviews | the project resets approvals on push | a minimum reviewers policy resets votes on push |
+| `admins included` | branch protection includes administrators, and no ruleset applies | not recorded | not recorded |
+| `force pushes blocked` | branch protection does not allow force pushes, or a ruleset blocks them | every protected branch rule that matches does not allow force pushes | not recorded |
+
+on github, a branch with neither branch protection nor a ruleset has none of
+them. github applies branch
+protection and rulesets together, so what one of them requires holds even when
+the other could not be read, and anything less is `cannot tell`. divinate does
+not read who may bypass a ruleset, so a branch that a ruleset also applies to
+cannot keep `admins included`. a setting the platform does not record is
+`cannot tell`, and so is a gitlab branch whose matching rules disagree about
+force pushes.
 
 the rules are checked for every branch in the collection, which means the
 default branch of each repository and every branch a pull request was merged

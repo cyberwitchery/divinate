@@ -392,3 +392,55 @@ fn an_organisation_is_read_project_by_project() {
     assert!(state("azure:example/Open Source", aspect::REPOSITORIES)
         .starts_with("gap: permission denied"));
 }
+
+#[test]
+fn a_branch_is_checked_for_its_settings_on_azure_devops() {
+    let mut responses = project(3);
+    let policies = format!("{BASE}/git/policy/configurations?repositoryId={REPOSITORY_ID}&refName=refs%2Fheads%2Fmain&%24top=100&api-version=7.1");
+    let main = |responses: &Responses| {
+        let definition = load(
+            "process: p\nbranches:\n  - name: fresh\n    setting: stale approvals dismissed\n  - name: admins\n    setting: admins included\n  - name: history\n    setting: force pushes blocked\n",
+        );
+        let report = process::check(&definition, &collect(responses).0, &[]).unwrap();
+        assert_eq!(
+            report.branches[0].item,
+            "azure:example/platform/service@main"
+        );
+        report.branches[0].outcomes.clone()
+    };
+    let reviewers = |reset: &str| {
+        (
+            200,
+            format!(
+                r#"{{"count":1,"value":[{{"id":7,"isEnabled":true,"isBlocking":true,"isDeleted":false,"type":{{"id":"fa4e907d-c16b-4a4c-9dfa-4906e5d171dd","displayName":"Minimum number of reviewers"}},"settings":{{"minimumApproverCount":1,"creatorVoteCounts":false{reset}}}}}]}}"#
+            ),
+        )
+    };
+    // the policy does not say what happens to votes on a push.
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::CannotTell(
+                "the review policy did not say whether stale approvals are dismissed".into()
+            ),
+            Outcome::CannotTell(
+                "azure devops records nothing about whether its rules apply to admins".into()
+            ),
+            Outcome::CannotTell(
+                "azure devops records nothing about whether force pushes are allowed".into()
+            ),
+        ]
+    );
+    responses.insert(policies.clone(), reviewers(r#","resetOnSourcePush":true"#));
+    assert_eq!(main(&responses)[0], Outcome::Kept);
+    responses.insert(policies.clone(), reviewers(r#","resetOnSourcePush":false"#));
+    assert_eq!(
+        main(&responses)[0],
+        Outcome::Broken("approvals stay after a push".into())
+    );
+    responses.insert(policies, (200, r#"{"count":0,"value":[]}"#.to_owned()));
+    assert_eq!(
+        main(&responses)[0],
+        Outcome::Broken("no review is required".into())
+    );
+}

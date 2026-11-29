@@ -377,9 +377,54 @@ impl By {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
+/// a setting of a branch that the record holds, named in words.
+pub enum Setting {
+    /// an approval given before a later push does not count.
+    StaleApprovalsDismissed,
+    /// the rules on the branch apply to admins too.
+    AdminsIncluded,
+    /// nobody may force push to the branch.
+    ForcePushesBlocked,
+}
+
+impl Setting {
+    const ALL: [Self; 3] = [
+        Self::StaleApprovalsDismissed,
+        Self::AdminsIncluded,
+        Self::ForcePushesBlocked,
+    ];
+
+    /// the setting in the words a definition uses.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::StaleApprovalsDismissed => "stale approvals dismissed",
+            Self::AdminsIncluded => "admins included",
+            Self::ForcePushesBlocked => "force pushes blocked",
+        }
+    }
+}
+
+impl TryFrom<String> for Setting {
+    type Error = String;
+
+    fn try_from(written: String) -> std::result::Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|setting| setting.words() == written)
+            .ok_or_else(|| {
+                let known = Self::ALL.map(|setting| format!("`{}`", setting.words()));
+                format!("`setting` is one of {}, not {written:?}", known.join(", "))
+            })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-/// one thing every branch must show. exactly one of the three is set.
+/// one thing every branch must show. exactly one of `approvals`, `checks`,
+/// `without`, and `setting` is set.
 pub struct Rule {
     pub name: String,
     #[serde(default, rename = "ref")]
@@ -397,6 +442,9 @@ pub struct Rule {
     #[serde(default)]
     /// the branch saw no update of these kinds, such as `push`.
     pub without: Option<Events>,
+    #[serde(default)]
+    /// the branch has this setting, such as `force pushes blocked`.
+    pub setting: Option<Setting>,
 }
 
 /// read a process definition from a yaml file.
@@ -461,10 +509,11 @@ pub fn parse_with(text: &str, origin: &Path, shared: &Frameworks) -> Result<Proc
             rule.approvals.is_some(),
             rule.checks.is_some(),
             rule.without.is_some(),
+            rule.setting.is_some(),
         ];
         if set.iter().filter(|set| **set).count() != 1 {
             return Err(Error::Invalid(format!(
-                "branch rule {:?}: use exactly one of `approvals`, `checks`, and `without`",
+                "branch rule {:?}: use exactly one of `approvals`, `checks`, `without`, and `setting`",
                 rule.name
             )));
         }
