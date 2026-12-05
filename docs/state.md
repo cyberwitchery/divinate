@@ -146,6 +146,48 @@ it is `null` when divinate couldn’t read them. a release has the aspect
 }
 ```
 
+a github release has a third statement, with the aspect `attestations`. it
+holds what github’s artifact attestations say about each attached file:
+
+```json
+{
+  "signatures_checked": false,
+  "files": [
+    {
+      "name": "unsafe-budget-v0.6.1-x86_64-unknown-linux-gnu.tar.gz",
+      "digest": "sha256:ffaa8ec6abb740226f0c6cb714bb2773ec66fcc32b4278318bbf7ebc7ae29903",
+      "attestations": [
+        {
+          "predicate_type": "https://slsa.dev/provenance/v1",
+          "subjects": ["unsafe-budget-v0.6.1-x86_64-unknown-linux-gnu.tar.gz"],
+          "builder": "https://github.com/cyberwitchery/unsafe-budget/.github/workflows/release.yml@refs/tags/v0.6.1",
+          "workflow": {
+            "repository": "https://github.com/cyberwitchery/unsafe-budget",
+            "ref": "refs/tags/v0.6.1",
+            "path": ".github/workflows/release.yml"
+          },
+          "source": {
+            "uri": "git+https://github.com/cyberwitchery/unsafe-budget@refs/tags/v0.6.1",
+            "commit": "76075fa4d8d975ddbab7234feb00a9a751e07f29"
+          }
+        }
+      ]
+    },
+    {
+      "name": "sbom-v0.6.1-unsafe-budget.cdx.json",
+      "digest": "sha256:a1ef15e6867f86d998d708f6b3e90767dfbabb8a388cd19e50f1a2e517c2d10b",
+      "attestations": []
+    }
+  ]
+}
+```
+
+an empty list means github keeps no attestation for the file. a file whose
+attestations couldn’t be read has a `gap` with the reason instead, and the
+statement a note that names it. `builder`, `workflow`, and `source` are only
+there for slsa provenance. the signatures of the attestations are not
+checked: the record says what they claim, not that the claim is genuine.
+
 the second has the aspect `events` and lists the events that happened to it.
 when a part of them couldn’t be read (say the ci results, while the reviews
 could), its value has an `unread` entry with the kinds of event that are

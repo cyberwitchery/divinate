@@ -74,13 +74,14 @@ listed in [reading the record](record.md): `comment`, `closed`, `approval`,
 
 a step can have `within` or `before`, but not both.
 
-two kinds of step ask for something other than an event, and are written
+three kinds of step ask for something other than an event, and are written
 without `event`:
 
 | key | meaning |
 |---|---|
 | `label` | the item has a label matching one of these patterns |
 | `asset` | the release has an attached file whose name matches one of these patterns |
+| `attestation` | the release has an attached file with an attestation of this kind. with `asset`, only the files that match count |
 
 a few of these are easier to understand in an example. this one is about pull
 requests: each one merged into a default branch needs as many approvals as the
@@ -196,6 +197,33 @@ github:cyberwitchery/sbom-diff release v0.10.0  kept           broken
 github:cyberwitchery/sbom-diff release v0.11.0  kept           broken
 ...
 ```
+
+a step can also ask whether an attached file has an attestation, which says
+how the file was built. this rule wants build provenance for a tarball of
+every release:
+
+```yaml
+process: releases
+items:
+  kind: release
+steps:
+  - name: built in ci
+    asset: '*.tar.gz'
+    attestation: provenance
+```
+
+`attestation` names the kind in words:
+
+| attestation | github | gitlab | azure devops |
+|---|---|---|---|
+| `provenance` | an artifact attestation of the file with a slsa provenance predicate | not read | not read |
+
+the step is kept when one of the files has such an attestation, and broken
+when every file was read and none has one, or no file matches. a file whose
+attestations couldn’t be read makes it `cannot tell`, and so does a platform
+that doesn’t read them. divinate doesn’t check the signatures of
+attestations: `kept` means the platform holds an attestation that claims
+provenance for the file, not that the claim was verified.
 
 a release also has one event, `published`, so `event: published` with `by:
 [alice, bob]` checks that only certain people cut releases.

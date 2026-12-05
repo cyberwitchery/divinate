@@ -205,6 +205,11 @@ pub struct Step {
     /// matches one of these patterns.
     pub asset: Option<Patterns>,
     #[serde(default)]
+    /// instead of an event: a file attached to the release has an
+    /// attestation of this kind, such as `provenance`. with `asset`, only the
+    /// files whose names match count.
+    pub attestation: Option<Attestation>,
+    #[serde(default)]
     /// one such event for each of these names, such as the name of a check.
     pub named: Option<Patterns>,
     #[serde(default)]
@@ -422,6 +427,54 @@ impl TryFrom<String> for Setting {
     }
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
+/// a kind of attestation of an attached file, named in words. its signature
+/// is not checked.
+pub enum Attestation {
+    /// slsa build provenance, of any version.
+    Provenance,
+}
+
+impl Attestation {
+    const ALL: [Self; 1] = [Self::Provenance];
+
+    /// the kind in the words a definition uses.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Provenance => "provenance",
+        }
+    }
+
+    /// whether an attestation, as the record holds it, is of this kind.
+    #[must_use]
+    pub fn matches(self, attestation: &serde_json::Value) -> bool {
+        match self {
+            Self::Provenance => attestation["predicate_type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("https://slsa.dev/provenance/")),
+        }
+    }
+}
+
+impl TryFrom<String> for Attestation {
+    type Error = String;
+
+    fn try_from(written: String) -> std::result::Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|attestation| attestation.words() == written)
+            .ok_or_else(|| {
+                let known = Self::ALL.map(|attestation| format!("`{}`", attestation.words()));
+                format!(
+                    "`attestation` is one of {}, not {written:?}",
+                    known.join(", ")
+                )
+            })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 /// one thing every branch must show. exactly one of `approvals`, `checks`,
@@ -599,12 +652,12 @@ fn validate(process: &Process) -> Result<()> {
         let asked = [
             !step.event.0.is_empty(),
             step.label.is_some(),
-            step.asset.is_some(),
+            step.asset.is_some() || step.attestation.is_some(),
             step.uses.is_some(),
         ];
         if asked.iter().filter(|asked| **asked).count() != 1 {
             return Err(Error::Invalid(format!(
-                "step {:?}: use exactly one of `event`, `label`, `asset`, and `uses`",
+                "step {:?}: use exactly one of `event`, `label`, `asset`, and `uses`, or `attestation` with or without `asset`",
                 step.name
             )));
         }
@@ -618,7 +671,7 @@ fn validate(process: &Process) -> Result<()> {
         let counted = step.at_least.is_some() || step.of.is_some() || step.named.is_some();
         if step.event.0.is_empty() && (timed || counted || step.by.is_some()) {
             return Err(Error::Invalid(format!(
-                "step {:?}: `label`, `asset`, and `uses` stand alone, or with `linked`",
+                "step {:?}: `label`, `asset`, `attestation`, and `uses` stand alone, or with `linked`",
                 step.name
             )));
         }

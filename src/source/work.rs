@@ -419,6 +419,27 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
+    /// record what the attestations of each file attached to a release say:
+    /// per file, the attestations or why they could not be read. their
+    /// signatures are not checked, and the record says so.
+    pub fn attestations(
+        &mut self,
+        release: &str,
+        files: &[Value],
+        note: Option<String>,
+        from: &[&Transcript],
+    ) -> Result<()> {
+        let mut statement = build::state(
+            &self.host.uid(kind::RELEASE, release),
+            aspect::ATTESTATIONS,
+            Reading::recorded(json!({ "signatures_checked": false, "files": files }))?,
+            from,
+        );
+        statement.note = note;
+        self.derived.statements.push(statement);
+        Ok(())
+    }
+
     /// record every update of a branch during the period of a listing, or why
     /// the updates could not be read.
     pub fn updates(
