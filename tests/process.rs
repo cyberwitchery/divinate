@@ -1195,6 +1195,98 @@ fn an_attestation_is_asked_for_in_words() {
 }
 
 #[test]
+fn only_a_provenance_attestation_keeps_the_step() {
+    let mut responses = repository(3);
+    let digest = |n: u32| format!("sha256:{}", n.to_string().repeat(64));
+    let bundle = |payload: &str| {
+        format!(
+            r#"{{"bundle":{{"dsseEnvelope":{{"payloadType":"application/vnd.in-toto+json","payload":"{payload}"}}}}}}"#
+        )
+    };
+    // a cyclonedx statement about sbom.cdx.json, and a slsa v0.2 one about old.tar.gz.
+    let sbom = bundle("eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoic2JvbS5jZHguanNvbiJ9XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vY3ljbG9uZWR4Lm9yZy9ib20iLCJwcmVkaWNhdGUiOnt9fQ==");
+    let old = bundle("eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjAuMSIsInN1YmplY3QiOlt7Im5hbWUiOiJvbGQudGFyLmd6In1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YwLjIiLCJwcmVkaWNhdGUiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS94In19fQ==");
+    let unreadable = r#"{"bundle":{"messageSignature":{}}}"#;
+    let files = [
+        (
+            "sbom.cdx.json",
+            1,
+            format!(r#"{{"attestations":[{sbom}]}}"#),
+        ),
+        ("old.tar.gz", 2, format!(r#"{{"attestations":[{old}]}}"#)),
+        (
+            "mixed.zip",
+            3,
+            format!(r#"{{"attestations":[{unreadable},{old}]}}"#),
+        ),
+    ];
+    let asset =
+        |name: &str, n: u32| format!(r#"{{"name":"{name}","size":1,"digest":"{}"}}"#, digest(n));
+    let release = |id: u64, draft: bool, at: &str, assets: &str| {
+        format!(
+            r#"{{"id":{id},"tag_name":"v{id}","name":"v{id}","draft":{draft},"prerelease":false,"published_at":"{at}","author":{},"assets":[{assets}]}}"#,
+            user(2)
+        )
+    };
+    let attached = files
+        .iter()
+        .map(|(name, n, _)| asset(name, *n))
+        .collect::<Vec<_>>();
+    // the files of a draft and of a release before the period are not looked up.
+    let listing = [
+        release(92, false, "2026-03-20T10:00:00Z", &attached.join(",")),
+        release(93, true, "2026-03-21T10:00:00Z", &asset("next.tar.gz", 4)),
+        release(91, false, "2025-11-01T10:00:00Z", &asset("older.tar.gz", 5)),
+    ];
+    responses.insert(
+        format!("{API}/releases?per_page=100"),
+        (200, format!("[{}]", listing.join(","))),
+    );
+    for (_, n, body) in files {
+        responses.insert(
+            format!("{API}/attestations/{}?per_page=100", digest(n)),
+            (200, body),
+        );
+    }
+    let (mut collection, _) = collect(&responses);
+    let release = "github:example/service release v92";
+    let statement = collection.statement_about(release, "attestations").unwrap();
+    let files = &statement.reading.value().unwrap()["files"];
+    assert_eq!(
+        files[1]["attestations"],
+        serde_json::json!([{ "predicate_type": "https://slsa.dev/provenance/v0.2", "subjects": ["old.tar.gz"] }])
+    );
+    assert_eq!(
+        files[2]["gap"],
+        "an attestation holds no in-toto statement divinate can read"
+    );
+    let outcome = |kind: &str, asset: &str, collection: &Collection| {
+        let step = format!("process: p\nitems:\n  kind: {kind}\nsteps:\n  - name: s\n    attestation: provenance\n    asset: '{asset}'\n");
+        checked_with(&step, collection).rows[0].outcomes[0].clone()
+    };
+    assert_eq!(
+        outcome("release", "*.cdx.json", &collection),
+        Outcome::Broken("no attached file *.cdx.json has a provenance attestation".into())
+    );
+    assert_eq!(outcome("release", "old*", &collection), Outcome::Kept);
+    assert_eq!(
+        outcome("ticket", "*", &collection),
+        Outcome::NotApplicable("a ticket has no attached files".into())
+    );
+    collection
+        .contents
+        .derived
+        .statements
+        .retain(|statement| statement.aspect != "attestations");
+    assert_eq!(
+        outcome("release", "*", &collection),
+        Outcome::CannotTell(format!(
+            "the attestations of {release} were not read in this collection"
+        ))
+    );
+}
+
+#[test]
 fn a_process_can_ask_for_numbers() {
     let (collection, _) = collect(&repository(3));
     let definition = format!("{DEFINITION}measures:\n  - name: answered in time\n    share: answered\n  - name: time to close\n    from: opened\n    to: closed\n");
