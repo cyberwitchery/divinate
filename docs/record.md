@@ -64,7 +64,7 @@ ticket or a pull request that’s its title, description, labels, author, and
 whether it’s open. a pull request also has the list of files it touches. a
 release has its tag and the names, sizes, and checksums of the files attached
 to it. on github, it also has what the attestations of each attached file say:
-what kind of attestation each is, and for build provenance the builder, the
+what kind of attestation each is, and for slsa provenance v1 the builder, the
 workflow, and the commit the file was built from. divinate doesn’t check the
 signatures of attestations, so this is what they claim, not proof that it’s
 true.

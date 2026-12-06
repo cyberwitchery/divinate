@@ -185,7 +185,8 @@ holds what github’s artifact attestations say about each attached file:
 an empty list means github keeps no attestation for the file. a file whose
 attestations couldn’t be read has a `gap` with the reason instead, and the
 statement a note that names it. `builder`, `workflow`, and `source` are only
-there for slsa provenance. the signatures of the attestations are not
+there for slsa provenance v1; any other attestation has only its
+`predicate_type` and `subjects`. the signatures of the attestations are not
 checked: the record says what they claim, not that the claim is genuine.
 
 the second has the aspect `events` and lists the events that happened to it.

@@ -102,13 +102,14 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   description of a ticket or pull request is kept as github returns it.
 - **releases.** drafts are left out. github reports a sha-256 checksum for
   each attached file, and divinate keeps it.
-- **attestations.** divinate looks up the artifact attestations of each file
-  attached to a release of the period by its checksum, one request per file.
-  github answers “not found” for a file it keeps none for, and that’s
-  recorded as none. a file without a checksum can’t be looked up. divinate
-  keeps what each attestation says and doesn’t check its signature.
+- **attestations.** divinate looks up the artifact attestations the
+  repository keeps for each file attached to a release of the period, by its
+  checksum. files with the same checksum share one reading. github answers
+  “not found” for a file it keeps none for, and that’s recorded as none. a
+  file without a checksum can’t be looked up. divinate keeps what each
+  attestation says and doesn’t check its signature.
 - **how long it takes.** expect about five requests per pull request in the
-  period.
+  period, and one per file attached to a release in it.
 
 ## gitlab
 

@@ -219,9 +219,10 @@ steps:
 | `provenance` | an artifact attestation of the file with a slsa provenance predicate | not read | not read |
 
 the step is kept when one of the files has such an attestation, and broken
-when every file was read and none has one, or no file matches. a file whose
-attestations couldn’t be read makes it `cannot tell`, and so does a platform
-that doesn’t read them. divinate doesn’t check the signatures of
+when every file was read and none has one, or no file matches. it is
+`cannot tell` when no file that was read has one but some couldn’t be read,
+when the platform doesn’t read attestations, or when the collection was made
+by a version of divinate that didn’t. divinate doesn’t check the signatures of
 attestations: `kept` means the platform holds an attestation that claims
 provenance for the file, not that the claim was verified.
 
