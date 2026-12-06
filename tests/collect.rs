@@ -179,7 +179,7 @@ fn a_denied_reading_is_a_gap_and_a_rate_limit_stops_the_rest() {
     let skipped = reason("github:example/tools@main", BRANCH_PROTECTION).unwrap();
     assert!(skipped.starts_with("not attempted"));
     // nothing about either branch could be read; the listing still was.
-    assert_eq!(collection.gaps(), 8);
+    assert_eq!(collection.gaps(), 10);
     assert_eq!(reason("github:example/tools", REPOSITORY), None);
 }
 

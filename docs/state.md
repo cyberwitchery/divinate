@@ -151,6 +151,37 @@ when a part of them couldn’t be read (say the ci results, while the reviews
 could), its value has an `unread` entry with the kinds of event that are
 missing and the reason.
 
+each branch has a statement with the aspect `bypass list`. it holds who may go
+around the rules of the branch, by the rule that lets them:
+
+```json
+{
+  "branch": "main",
+  "lists": [
+    {
+      "source": "branch protection",
+      "admins": false,
+      "pull_requests": [{"actor_type": "User", "actor_id": 11, "name": "alice"}]
+    },
+    {
+      "source": "ruleset 25620041",
+      "actors": [{"actor_id": 234, "actor_type": "Team", "bypass_mode": "always"}]
+    },
+    {
+      "source": "organisation ruleset 7",
+      "gap": "github shows it only to a credential that may edit the ruleset"
+    }
+  ]
+}
+```
+
+on github, `admins` says whether admins may go around branch protection, and
+`pull_requests` who may skip the pull requests it requires. a ruleset’s
+`actors` are its bypass list as github returns it, and an empty list means
+nobody. a list that couldn’t be read has a `gap` with the reason instead, and
+the statement a note that names it. when no list could be read, the whole
+statement is a gap.
+
 ### relations
 
 a relation connects two entities.

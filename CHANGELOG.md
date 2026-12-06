@@ -9,6 +9,10 @@ no verdicts.
   with their repositories and default branch settings, and single repositories
   or projects with their tickets, changes, checks, and branch updates
 - read github code, dependency, and secret scanning findings
+- on github, read who may bypass the rules of each branch, from branch
+  protection and the bypass lists of rulesets. `admins included` can be kept
+  for a branch that rulesets govern, and a branch rule can ask for `nobody may
+  bypass`
 - record every statement as a value or as a gap with its reason, and keep every
   source response as a transcript addressed by its digest
 - `collect`, `show`, and `ledger` to add to the record and read it

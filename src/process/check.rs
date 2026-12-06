@@ -803,45 +803,122 @@ impl<'a> Index<'a> {
                 force_pushes_blocked_on_gitlab(protection)
             }
             Setting::ForcePushesBlocked => unrecorded("whether force pushes are allowed"),
+            Setting::NobodyMayBypass if github => self.nobody_may_bypass(branch),
+            Setting::NobodyMayBypass => unrecorded("who may bypass its rules"),
         }
     }
 
-    /// on github, whether classic protection binds admins. a ruleset has a
-    /// bypass list that is not read, so a branch that rulesets also govern
-    /// cannot be kept on this alone.
+    /// on github, whether classic protection binds admins and no ruleset lets
+    /// an admin role bypass it. either one letting admins through breaks it.
     fn admins_included(&self, branch: &Entity) -> Told {
-        let (protection, _) = self.branch_reading(branch, aspect::BRANCH_PROTECTION)?;
-        let protected = protection["protected"] == Value::Bool(true);
-        if protected {
-            match protection["settings"]["enforce_admins"]["enabled"].as_bool() {
-                Some(true) => {}
-                Some(false) => {
-                    return Ok(Outcome::Broken(
-                        "branch protection does not apply to admins".into(),
-                    ))
+        let mut unknown = None;
+        let mut protected = false;
+        match self.branch_reading(branch, aspect::BRANCH_PROTECTION) {
+            Ok((protection, _)) if protection["protected"] == Value::Bool(true) => {
+                protected = true;
+                match protection["settings"]["enforce_admins"]["enabled"].as_bool() {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Ok(Outcome::Broken(
+                            "branch protection does not apply to admins".into(),
+                        ))
+                    }
+                    None => {
+                        unknown = Some(Outcome::CannotTell(
+                            "branch protection did not say whether it applies to admins".into(),
+                        ));
+                    }
                 }
-                None => {
-                    return Err(Outcome::CannotTell(
-                        "branch protection did not say whether it applies to admins".into(),
-                    ))
+            }
+            Ok(_) => {}
+            Err(cannot) => unknown = Some(cannot),
+        }
+        let governed = match self.branch_reading(branch, aspect::BRANCH_RULES) {
+            Ok((rules, _)) => rules["rules"]
+                .as_array()
+                .is_some_and(|rules| !rules.is_empty()),
+            Err(cannot) => return Err(unknown.unwrap_or(cannot)),
+        };
+        if governed {
+            let (bypass, _) = self
+                .branch_reading(branch, aspect::BYPASS_LIST)
+                .map_err(|cannot| unknown.clone().unwrap_or(cannot))?;
+            for list in bypass["lists"].as_array().into_iter().flatten() {
+                let source = list["source"].as_str().unwrap_or("a ruleset");
+                if source == "branch protection" {
+                    continue;
+                }
+                if let Some(reason) = list["gap"].as_str() {
+                    unknown.get_or_insert_with(|| {
+                        Outcome::CannotTell(format!(
+                            "who may bypass {source} was not read ({reason})"
+                        ))
+                    });
+                }
+                for actor in list["actors"].as_array().into_iter().flatten() {
+                    match actor["actor_type"].as_str() {
+                        Some("OrganizationAdmin") => {
+                            return Ok(Outcome::Broken(format!(
+                                "{source} lets organisation admins bypass it"
+                            )))
+                        }
+                        Some("Team" | "Integration" | "DeployKey" | "User") => {}
+                        kind => {
+                            let who = crate::facts::bypasser(actor);
+                            let why = if kind == Some("RepositoryRole") {
+                                "github does not say which role that is"
+                            } else {
+                                "divinate does not know that kind of actor"
+                            };
+                            unknown.get_or_insert_with(|| {
+                                Outcome::CannotTell(format!(
+                                    "{source} lets {who} bypass it, and {why}"
+                                ))
+                            });
+                        }
+                    }
                 }
             }
         }
-        let (rules, _) = self.branch_reading(branch, aspect::BRANCH_RULES)?;
-        Ok(
-            if rules["rules"]
-                .as_array()
-                .is_some_and(|rules| !rules.is_empty())
-            {
-                Outcome::CannotTell(
-                    "rulesets govern it, and who may bypass them is not read".into(),
-                )
-            } else if protected {
-                Outcome::Kept
-            } else {
-                Outcome::Broken("the branch is not protected".into())
-            },
-        )
+        match unknown {
+            Some(unknown) => Err(unknown),
+            None if governed || protected => Ok(Outcome::Kept),
+            None => Ok(Outcome::Broken("the branch is not protected".into())),
+        }
+    }
+
+    /// on github, whether neither classic protection nor a ruleset lets
+    /// anyone go around the rules of a branch.
+    fn nobody_may_bypass(&self, branch: &Entity) -> Told {
+        let (bypass, _) = self.branch_reading(branch, aspect::BYPASS_LIST)?;
+        let lists = bypass["lists"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut unknown = None;
+        for list in lists {
+            let source = list["source"].as_str().unwrap_or("a rule");
+            if let Some(reason) = list["gap"].as_str() {
+                unknown.get_or_insert_with(|| {
+                    format!("who may bypass {source} was not read ({reason})")
+                });
+                continue;
+            }
+            let who = crate::facts::bypassers(list);
+            if !who.is_empty() {
+                return Ok(Outcome::Broken(format!(
+                    "{source} may be bypassed by {}",
+                    who.join(", ")
+                )));
+            }
+            if list.get("admins") == Some(&Value::Null) {
+                unknown.get_or_insert_with(|| {
+                    format!("{source} did not say whether it applies to admins")
+                });
+            }
+        }
+        match unknown {
+            Some(unknown) => Err(Outcome::CannotTell(unknown)),
+            None if lists.is_empty() => Ok(Outcome::Broken("the branch is not protected".into())),
+            None => Ok(Outcome::Kept),
+        }
     }
 
     /// on github, whether classic protection or a ruleset blocks force

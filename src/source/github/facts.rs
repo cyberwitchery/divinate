@@ -2,11 +2,13 @@
 //!
 //! every function here reads retained bodies and makes no requests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 
-use super::capture::{BRANCH_PROTECTION, BRANCH_RULES, ORGANISATION, REPOSITORIES, REPOSITORY};
+use super::capture::{
+    BRANCH_PROTECTION, BRANCH_RULES, ORGANISATION, REPOSITORIES, REPOSITORY, RULESET,
+};
 use super::HOST;
 use crate::error::{Error, Result};
 use crate::model::{aspect, kind, Derived, Entity, Reading, Statement};
@@ -40,6 +42,15 @@ pub fn default_branch(repository: &Transcript) -> Option<String> {
     peek(repository)?["default_branch"]
         .as_str()
         .map(str::to_owned)
+}
+
+/// the ids of the rulesets a branch rules transcript names.
+#[must_use]
+pub fn rulesets(rules: &Transcript) -> BTreeSet<u64> {
+    items(rules)
+        .iter()
+        .filter_map(|rule| rule["ruleset_id"].as_u64())
+        .collect()
 }
 
 /// derive everything the transcripts of one github reading say.
@@ -182,14 +193,21 @@ fn branches(
 ) -> Result<()> {
     // the two readings of each branch, by repository and branch.
     let mut read = BTreeMap::<(&str, &str), (Option<&Transcript>, Option<&Transcript>)>::new();
+    let mut rulesets = BTreeMap::<&str, BTreeMap<u64, &Transcript>>::new();
     for transcript in transcripts {
-        let key = (
-            transcript.contents.subject.as_str(),
-            transcript.parameter("branch").unwrap_or_default(),
-        );
+        let subject = transcript.contents.subject.as_str();
+        let key = (subject, transcript.parameter("branch").unwrap_or_default());
         match transcript.contents.resource.as_str() {
             BRANCH_PROTECTION => read.entry(key).or_default().0 = Some(transcript),
             BRANCH_RULES => read.entry(key).or_default().1 = Some(transcript),
+            RULESET => {
+                if let Some(id) = transcript
+                    .parameter("ruleset")
+                    .and_then(|id| id.parse().ok())
+                {
+                    rulesets.entry(subject).or_default().insert(id, transcript);
+                }
+            }
             _ => {}
         }
     }
@@ -211,9 +229,14 @@ fn branches(
             format!("{subject}@{name}"),
             Some(repository.clone()),
         );
-        derived
-            .statements
-            .extend(branch_statements(&branch.uid, name, protection, rules)?);
+        let rulesets = rulesets.get(subject).cloned().unwrap_or_default();
+        derived.statements.extend(branch_statements(
+            &branch.uid,
+            name,
+            protection,
+            rules,
+            &rulesets,
+        )?);
         derived.entities.push(branch);
     }
     Ok(())
@@ -303,6 +326,7 @@ fn branch_statements(
     branch: &str,
     protection: &Transcript,
     rules: &Transcript,
+    rulesets: &BTreeMap<u64, &Transcript>,
 ) -> Result<Vec<Statement>> {
     let protection_reading = protection_reading(protection, branch)?;
     let rules_reading = rules_reading(rules, branch)?;
@@ -320,6 +344,23 @@ fn branch_statements(
     })
     .collect::<Vec<_>>();
     let empty = json!({});
+    let bypass = if unread.len() == 2 {
+        let reason = unread.join("; ");
+        state(
+            about,
+            aspect::BYPASS_LIST,
+            Reading::gap(reason),
+            &[protection, rules],
+        )
+    } else {
+        bypass_statement(
+            about,
+            branch,
+            (&protection_reading, protection),
+            (&rules_reading, rules),
+            rulesets,
+        )?
+    };
     let (review, checks, note) = if unread.len() == 2 {
         let reason = unread.join("; ");
         (Reading::gap(reason.clone()), Reading::gap(reason), None)
@@ -355,7 +396,112 @@ fn branch_statements(
         state(about, aspect::BRANCH_RULES, rules_reading, &[rules]),
         noted(aspect::REVIEW_POLICY, review, &[protection, rules]),
         noted(aspect::REQUIRED_CHECKS, checks, &[protection, rules]),
+        bypass,
     ])
+}
+
+/// who may go around each mechanism that governs a branch. a list github
+/// did not show is a gap on its entry, never an empty list.
+fn bypass_statement(
+    about: &str,
+    branch: &str,
+    (protection, protection_transcript): (&Reading, &Transcript),
+    (rules, rules_transcript): (&Reading, &Transcript),
+    rulesets: &BTreeMap<u64, &Transcript>,
+) -> Result<Statement> {
+    let mut lists = Vec::new();
+    let mut from = vec![protection_transcript, rules_transcript];
+    match protection.value() {
+        None => lists.push(json!({
+            "source": "branch protection",
+            "gap": protection.gap_reason().unwrap_or_default(),
+        })),
+        Some(protection) if protection["protected"] == Value::Bool(true) => {
+            let settings = &protection["settings"];
+            let allowances =
+                &settings["required_pull_request_reviews"]["bypass_pull_request_allowances"];
+            let mut pull_requests = Vec::new();
+            for (field, actor_type, name) in [
+                ("users", "User", "login"),
+                ("teams", "Team", "slug"),
+                ("apps", "Integration", "slug"),
+            ] {
+                for actor in allowances[field].as_array().into_iter().flatten() {
+                    pull_requests.push(json!({
+                        "actor_type": actor_type,
+                        "actor_id": actor["id"],
+                        "name": actor[name],
+                    }));
+                }
+            }
+            lists.push(json!({
+                "source": "branch protection",
+                "admins": settings["enforce_admins"]["enabled"].as_bool().map(|bound| !bound),
+                "pull_requests": pull_requests,
+            }));
+        }
+        Some(_) => {}
+    }
+    let named = rules
+        .value()
+        .and_then(|rules| rules["rules"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|rule| (rule["ruleset_id"].as_u64(), ruleset(rule)))
+        .collect::<BTreeMap<_, _>>();
+    for (id, source) in named {
+        let transcript = id.and_then(|id| rulesets.get(&id));
+        from.extend(transcript.copied());
+        let actors = match (id, transcript) {
+            (None, _) => Err("the rule does not name its ruleset".to_owned()),
+            (Some(_), None) => Err("the ruleset was not read".to_owned()),
+            (Some(_), Some(transcript)) => match transcript.contents.termination.gap() {
+                Some(reason) => Err(reason),
+                None => match single(transcript)?.get("bypass_actors") {
+                    Some(Value::Array(actors)) => Ok(actors.clone()),
+                    _ => {
+                        Err("github shows it only to a credential that may edit the ruleset".into())
+                    }
+                },
+            },
+        };
+        lists.push(match actors {
+            Ok(mut actors) => {
+                actors.sort_by_key(Value::to_string);
+                json!({ "source": source, "actors": actors })
+            }
+            Err(reason) => json!({ "source": source, "gap": reason }),
+        });
+    }
+    if let Some(reason) = rules.gap_reason() {
+        lists.push(json!({ "source": "rulesets", "gap": reason }));
+    }
+    let unread = lists
+        .iter()
+        .filter_map(|list| Some((list["source"].as_str()?, list["gap"].as_str()?)))
+        .collect::<Vec<_>>();
+    if !lists.is_empty() && unread.len() == lists.len() {
+        let reasons = unread
+            .iter()
+            .map(|(source, reason)| format!("{source}: {reason}"))
+            .collect::<Vec<_>>();
+        let reading = Reading::gap(reasons.join("; "));
+        return Ok(state(about, aspect::BYPASS_LIST, reading, &from));
+    }
+    let mut statement = state(
+        about,
+        aspect::BYPASS_LIST,
+        Reading::recorded(json!({ "branch": branch, "lists": lists }))?,
+        &from,
+    );
+    if !unread.is_empty() {
+        let sources = unread.iter().map(|(source, _)| *source).collect::<Vec<_>>();
+        statement.note = Some(format!(
+            "who may bypass {} is not known",
+            sources.join(", ")
+        ));
+    }
+    Ok(statement)
 }
 
 fn protection_reading(transcript: &Transcript, branch: &str) -> Result<Reading> {
@@ -538,13 +684,27 @@ mod tests {
 
     /// derive one branch of `service` from how its two readings ended.
     fn branch(protection: (&str, Termination), rules: (&str, Termination)) -> Derived {
+        governed(protection, rules, &[])
+    }
+
+    /// derive one branch of `service`, with the rulesets read for it by id.
+    fn governed(
+        protection: (&str, Termination),
+        rules: (&str, Termination),
+        rulesets: &[(u64, (&str, Termination))],
+    ) -> Derived {
         let subject = "github:example/service";
-        derive(&[
+        let mut transcripts = vec![
             listing(),
             transcript(BRANCH_PROTECTION, subject, protection.0, protection.1),
             transcript(BRANCH_RULES, subject, rules.0, rules.1),
-        ])
-        .unwrap()
+        ];
+        for (id, (body, termination)) in rulesets {
+            let mut read = transcript(RULESET, subject, body, termination.clone());
+            read.contents.parameters = BTreeMap::from([("ruleset".into(), id.to_string())]);
+            transcripts.push(seal(read.contents).unwrap());
+        }
+        derive(&transcripts).unwrap()
     }
 
     fn summaries(derived: &Derived) -> Vec<String> {
@@ -575,6 +735,7 @@ mod tests {
                 "deletion, non_fast_forward, required_status_checks",
                 "1 approval (branch protection)",
                 "success (ruleset 26609762)",
+                "admins (branch protection); ruleset 25620041 not read; ruleset 26609762 not read",
             ]
         );
         let protection = derived
@@ -597,7 +758,8 @@ mod tests {
                 "not protected",
                 "no rules",
                 "no review required",
-                "none required"
+                "none required",
+                "no rules",
             ]
         );
     }
@@ -623,6 +785,103 @@ mod tests {
         assert!(found[2].starts_with("gap: branch protection could not be read"));
         assert!(found[2].contains("; branch rules could not be read"));
         assert!(found[3].starts_with("gap: "));
+    }
+
+    /// ruleset 25620041 as github showed it to a credential that may not edit it.
+    const PROTECT_MAIN: &str = r#"{"id":25620041,"name":"protect_main","target":"branch","source_type":"Repository","source":"cyberwitchery/divinate","enforcement":"active","conditions":{"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH"]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"}],"node_id":"RRS_lACqUmVwb3NpdG9yec5R3-SrzgGG7kk","created_at":"2026-10-22T09:20:53.689+02:00","updated_at":"2026-10-22T09:21:15.996+02:00","current_user_can_bypass":"never","_links":{"self":{"href":"https://api.github.com/repos/cyberwitchery/divinate/rulesets/25620041"},"html":{"href":"https://github.com/cyberwitchery/divinate/rules/25620041"}}}"#;
+
+    fn bypassed_by(actors: &str) -> String {
+        PROTECT_MAIN.replace(
+            r#""current_user_can_bypass""#,
+            &format!(r#""bypass_actors":{actors},"current_user_can_bypass""#),
+        )
+    }
+
+    fn bypass(derived: &Derived) -> (String, Option<String>, Value) {
+        let statement = derived.statement(BRANCH, aspect::BYPASS_LIST).unwrap();
+        let value = statement.reading.value().cloned().unwrap_or_default();
+        (summary(statement), statement.note.clone(), value)
+    }
+
+    #[test]
+    fn a_bypass_list_github_does_not_show_is_a_gap_and_an_empty_one_is_nobody() {
+        let empty = bypassed_by("[]");
+        let derived = governed(
+            read(&PROTECTION.replace(
+                r#""enabled":false},"required_linear"#,
+                r#""enabled":true},"required_linear"#,
+            )),
+            read(RULES),
+            &[(25_620_041, read(PROTECT_MAIN)), (26_609_762, read(&empty))],
+        );
+        let (summary, note, value) = bypass(&derived);
+        assert_eq!(summary, "ruleset 25620041 not read");
+        assert_eq!(
+            note.as_deref(),
+            Some("who may bypass ruleset 25620041 is not known")
+        );
+        assert_eq!(
+            value["lists"],
+            json!([
+                {"source": "branch protection", "admins": false, "pull_requests": []},
+                {"source": "ruleset 25620041", "gap": "github shows it only to a credential that may edit the ruleset"},
+                {"source": "ruleset 26609762", "actors": []},
+            ])
+        );
+        let denied = (
+            "{\"message\":\"Resource not accessible by integration\"}",
+            Termination::PermissionDenied {
+                diagnostic: "HTTP 403: Resource not accessible by integration".into(),
+            },
+        );
+        let derived = governed(
+            read(PROTECTION),
+            read(RULES),
+            &[(25_620_041, read(&empty)), (26_609_762, denied)],
+        );
+        assert_eq!(
+            bypass(&derived).0,
+            "admins (branch protection); ruleset 26609762 not read"
+        );
+        assert!(bypass(&derived).2["lists"][2]["gap"]
+            .as_str()
+            .unwrap()
+            .starts_with("permission denied"));
+        let derived = governed(
+            hidden(),
+            read(RULES),
+            &[
+                (25_620_041, read(PROTECT_MAIN)),
+                (26_609_762, read(PROTECT_MAIN)),
+            ],
+        );
+        assert_eq!(
+            bypass(&derived).0,
+            "gap: branch protection: not found, or not visible to this credential: HTTP 404: Not Found; \
+             ruleset 25620041: github shows it only to a credential that may edit the ruleset; \
+             ruleset 26609762: github shows it only to a credential that may edit the ruleset"
+        );
+    }
+
+    #[test]
+    fn who_may_bypass_is_read_from_rulesets_above_the_repository_and_from_protection() {
+        let rules = r#"[{"type":"pull_request","parameters":{"required_approving_review_count":1},"ruleset_source_type":"Organization","ruleset_source":"example","ruleset_id":7}]"#;
+        let actors = r#"[{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"always"},{"actor_id":234,"actor_type":"Team","bypass_mode":"pull_request"},{"actor_id":15368,"actor_type":"Integration","bypass_mode":"exempt"},{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"},{"actor_id":null,"actor_type":"DeployKey","bypass_mode":"always"}]"#;
+        let allowances = r#""required_approving_review_count":1,"bypass_pull_request_allowances":{"users":[{"login":"alice","id":11,"type":"User"}],"teams":[{"slug":"release","id":12}],"apps":[{"slug":"renovate","id":13}]}"#;
+        let protection = PROTECTION.replace(r#""required_approving_review_count":1"#, allowances);
+        let derived = governed(
+            read(&protection),
+            read(rules),
+            &[(7, read(&bypassed_by(actors)))],
+        );
+        let (summary, note, value) = bypass(&derived);
+        assert_eq!(
+            summary,
+            "admins, alice, team release, app renovate (branch protection); \
+             app 15368, team 234, repository role 5, deploy keys, organisation admins (organisation ruleset 7)"
+        );
+        assert_eq!(note, None);
+        assert_eq!(value["lists"][1]["actors"].as_array().unwrap().len(), 5);
     }
 
     #[test]

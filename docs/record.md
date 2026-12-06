@@ -52,6 +52,7 @@ into.
 | branch rules | the names of the rules or policies that apply to it |
 | review policy | how many approvals a pull request needs before it can be merged, and where that requirement comes from |
 | required checks | which ci checks have to pass before a merge |
+| bypass list | who may go around its rules, and which rule lets them |
 
 the branch rows are the ones to watch in `divinate ledger`. if someone turns
 off required reviews on `main`, the next collection shows `review policy` with
