@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    duration, By, Contribution, Count, Covered, Found, Measure, Measured, Outcome, Patterns,
-    Process, Report, Row, Rule, Selected, Selection, Setting, Step, Target, When,
+    duration, Attestation, By, Contribution, Count, Covered, Found, Measure, Measured, Outcome,
+    Patterns, Process, Report, Row, Rule, Selected, Selection, Setting, Step, Target, When,
 };
 use serde_json::{json, Value};
 
@@ -646,6 +646,9 @@ impl<'a> Index<'a> {
     /// whether the item carries what a step asks for instead of an event: a
     /// label, or for a release an attached file.
     fn carries(&self, step: &Step, target: &Entity) -> Option<Outcome> {
+        if let Some(attestation) = step.attestation {
+            return Some(self.attested(attestation, step.asset.as_ref(), target));
+        }
         let (wanted, field, what) = match (&step.label, &step.asset) {
             (Some(label), _) => (label, "labels", "label"),
             (None, Some(asset)) => (asset, "assets", "attached file"),
@@ -679,6 +682,70 @@ impl<'a> Index<'a> {
         } else {
             Outcome::Broken(format!("no {what} {wanted}"))
         })
+    }
+
+    /// whether a file attached to a release, of those matching `asset` when
+    /// it is given, has an attestation of this kind.
+    fn attested(
+        &self,
+        attestation: Attestation,
+        asset: Option<&Patterns>,
+        target: &Entity,
+    ) -> Outcome {
+        if target.kind != kind::RELEASE {
+            return Outcome::NotApplicable(format!("a {} has no attached files", target.kind));
+        }
+        let Some(statement) = self.derived.statement(&target.uid, aspect::ATTESTATIONS) else {
+            return Outcome::CannotTell(format!(
+                "the attestations of {} were not read in this collection",
+                target.name
+            ));
+        };
+        let Some(value) = statement.reading.value() else {
+            let reason = statement.reading.gap_reason().unwrap_or_default();
+            return Outcome::CannotTell(format!("its attestations could not be read ({reason})"));
+        };
+        let files = value["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|file| {
+                asset.is_none_or(|asset| {
+                    file["name"]
+                        .as_str()
+                        .is_some_and(|name| asset.match_any(name, None))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut unread = Vec::new();
+        for file in &files {
+            match file["attestations"].as_array() {
+                Some(found) if found.iter().any(|said| attestation.matches(said)) => {
+                    return Outcome::Kept;
+                }
+                Some(_) => {}
+                None => unread.push(format!(
+                    "{} ({})",
+                    file["name"].as_str().unwrap_or_default(),
+                    file["gap"].as_str().unwrap_or_default()
+                )),
+            }
+        }
+        let named = asset.map_or_else(
+            || "attached file".to_owned(),
+            |asset| format!("attached file {}", asset.0.join(" or ")),
+        );
+        let wanted = attestation.words();
+        if files.is_empty() {
+            Outcome::Broken(format!("no {named}"))
+        } else if unread.is_empty() {
+            Outcome::Broken(format!("no {named} has a {wanted} attestation"))
+        } else {
+            Outcome::CannotTell(format!(
+                "no {named} that was read has a {wanted} attestation, and the attestations of {} could not be read",
+                unread.join(", ")
+            ))
+        }
     }
 
     /// one step for one item: on the item itself, or on each item that closes
