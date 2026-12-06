@@ -103,6 +103,8 @@ pub mod aspect {
     pub const RELEASES: &str = "releases";
     /// what a release is: its tag, when it was published, and what is attached.
     pub const RELEASE: &str = "release";
+    /// what the attestations of each file attached to a release say.
+    pub const ATTESTATIONS: &str = "attestations";
     /// every update of a branch during a period: merges and pushes.
     pub const UPDATES: &str = "updates";
     /// what a ticket is: its title, labels, and whether it is open.

@@ -1014,6 +1014,278 @@ fn releases_are_read_with_what_is_attached_to_them() {
     );
 }
 
+/// a release with the files of cyberwitchery/unsafe-budget v0.6.1, whose
+/// attestations github answered as the files in `tests/attestations` hold.
+fn attested() -> BTreeMap<String, (u16, String)> {
+    let mut responses = repository(3);
+    let tarball = "sha256:ffaa8ec6abb740226f0c6cb714bb2773ec66fcc32b4278318bbf7ebc7ae29903";
+    let sbom = "sha256:a1ef15e6867f86d998d708f6b3e90767dfbabb8a388cd19e50f1a2e517c2d10b";
+    let denied = format!("sha256:{}", "0".repeat(64));
+    let asset =
+        |name: &str, digest: &str| format!(r#"{{"name":"{name}","size":1,"digest":{digest}}}"#);
+    let assets = [
+        asset(
+            "unsafe-budget-v0.6.1-x86_64-unknown-linux-gnu.tar.gz",
+            &format!("\"{tarball}\""),
+        ),
+        asset("sbom-v0.6.1-unsafe-budget.cdx.json", &format!("\"{sbom}\"")),
+        asset(
+            "unsafe-budget-v0.6.1-aarch64-apple-darwin.tar.gz",
+            &format!("\"{denied}\""),
+        ),
+        asset("unsafe-budget-v0.6.0.zip", "null"),
+    ];
+    responses.insert(
+        format!("{API}/releases?per_page=100"),
+        (
+            200,
+            format!(
+                r#"[{{"id":92,"tag_name":"v0.6.1","name":"v0.6.1","draft":false,"prerelease":false,"published_at":"2026-03-20T10:00:00Z","author":{},"assets":[{}]}}]"#,
+                user(2),
+                assets.join(",")
+            ),
+        ),
+    );
+    let fixture = |name: &str| {
+        fs::read_to_string(format!(
+            "{}/tests/attestations/unsafe-budget-v0.6.1-{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    };
+    for (digest, answer) in [
+        (tarball.to_owned(), (200, fixture("tarball"))),
+        (sbom.to_owned(), (404, fixture("sbom"))),
+        (
+            denied,
+            (
+                403,
+                r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+            ),
+        ),
+    ] {
+        responses.insert(format!("{API}/attestations/{digest}?per_page=100"), answer);
+    }
+    responses
+}
+
+#[test]
+fn each_attached_file_is_read_with_what_its_attestations_say() {
+    let (collection, transcripts) = collect(&attested());
+    let statement = collection
+        .statement_about("github:example/service release v0.6.1", "attestations")
+        .unwrap();
+    let files = &statement.reading.value().unwrap()["files"];
+    assert_eq!(
+        statement.reading.value().unwrap()["signatures_checked"],
+        false
+    );
+    assert_eq!(
+        files[0]["attestations"],
+        serde_json::json!([{
+            "predicate_type": "https://slsa.dev/provenance/v1",
+            "subjects": ["unsafe-budget-v0.6.1-x86_64-unknown-linux-gnu.tar.gz"],
+            "builder": "https://github.com/cyberwitchery/unsafe-budget/.github/workflows/release.yml@refs/tags/v0.6.1",
+            "workflow": {
+                "repository": "https://github.com/cyberwitchery/unsafe-budget",
+                "ref": "refs/tags/v0.6.1",
+                "path": ".github/workflows/release.yml",
+            },
+            "source": {
+                "uri": "git+https://github.com/cyberwitchery/unsafe-budget@refs/tags/v0.6.1",
+                "commit": "76075fa4d8d975ddbab7234feb00a9a751e07f29",
+            },
+        }])
+    );
+    assert_eq!(files[1]["attestations"], serde_json::json!([]));
+    assert_eq!(
+        files[2]["gap"],
+        "permission denied: HTTP 403: Resource not accessible by integration"
+    );
+    assert_eq!(
+        files[3]["gap"],
+        "github gave no sha-256 checksum to look its attestations up by"
+    );
+    assert_eq!(
+        statement.note.as_deref(),
+        Some("the attestations of unsafe-budget-v0.6.1-aarch64-apple-darwin.tar.gz, unsafe-budget-v0.6.0.zip could not be read")
+    );
+    assert_eq!(statement.transcripts.len(), 4);
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+
+    let outcome = |asset: &str| {
+        let step = format!("process: releases\nitems:\n  kind: release\nsteps:\n  - name: built in ci\n    attestation: provenance\n    asset: '{asset}'\n");
+        checked_with(&step, &collection).rows[0].outcomes[0].clone()
+    };
+    assert_eq!(outcome("*x86_64*"), Outcome::Kept);
+    assert_eq!(outcome("*.tar.gz"), Outcome::Kept);
+    assert_eq!(
+        outcome("*.cdx.json"),
+        Outcome::Broken("no attached file *.cdx.json has a provenance attestation".into())
+    );
+    assert_eq!(
+        outcome("*darwin*"),
+        Outcome::CannotTell("no attached file *darwin* that was read has a provenance attestation, and the attestations of unsafe-budget-v0.6.1-aarch64-apple-darwin.tar.gz (permission denied: HTTP 403: Resource not accessible by integration) could not be read".into())
+    );
+    assert_eq!(
+        outcome("*.sig"),
+        Outcome::Broken("no attached file *.sig".into())
+    );
+}
+
+#[test]
+fn a_404_after_a_page_is_a_gap_not_none() {
+    let mut responses = attested();
+    let first = format!("{API}/attestations/sha256:ffaa8ec6abb740226f0c6cb714bb2773ec66fcc32b4278318bbf7ebc7ae29903?per_page=100");
+    let second = format!("{first}&after=Y3Vyc29y");
+    let (status, body) = responses.remove(&first).unwrap();
+    let (collection, _) = common::collect("github:example/service", FROM, NOW, |url| {
+        if url == first {
+            let next = format!("<{second}>; rel=\"next\"");
+            (
+                status,
+                BTreeMap::from([("link".to_owned(), next)]),
+                body.clone(),
+            )
+        } else if url == second {
+            (
+                404,
+                BTreeMap::new(),
+                r#"{"message":"Not Found"}"#.to_owned(),
+            )
+        } else {
+            common::answer(responses.get(url), url)
+        }
+    });
+    let statement = collection
+        .statement_about("github:example/service release v0.6.1", "attestations")
+        .unwrap();
+    assert_eq!(
+        statement.reading.value().unwrap()["files"][0]["gap"],
+        "not found, or not visible to this credential: HTTP 404: Not Found"
+    );
+}
+
+#[test]
+fn an_attestation_is_asked_for_in_words() {
+    let refused = |text: &str, why: &str| {
+        let error = definition(text).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    let releases = "process: p\nitems:\n  kind: release\nsteps:\n  - name: s\n";
+    refused(
+        &format!("{releases}    attestation: signed\n"),
+        "`attestation` is one of `provenance`, not \"signed\"",
+    );
+    refused(
+        &format!("{releases}    attestation: provenance\n    event: published\n"),
+        "exactly one of",
+    );
+    refused(
+        &format!("{releases}    attestation: provenance\n    within: 7d\n"),
+        "stand alone",
+    );
+    let process = definition(&format!("{releases}    attestation: provenance\n")).unwrap();
+    assert_eq!(
+        process.steps[0].attestation,
+        Some(process::Attestation::Provenance)
+    );
+}
+
+#[test]
+fn only_a_provenance_attestation_keeps_the_step() {
+    let mut responses = repository(3);
+    let digest = |n: u32| format!("sha256:{}", n.to_string().repeat(64));
+    let bundle = |payload: &str| {
+        format!(
+            r#"{{"bundle":{{"dsseEnvelope":{{"payloadType":"application/vnd.in-toto+json","payload":"{payload}"}}}}}}"#
+        )
+    };
+    // a cyclonedx statement about sbom.cdx.json, and a slsa v0.2 one about old.tar.gz.
+    let sbom = bundle("eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoic2JvbS5jZHguanNvbiJ9XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vY3ljbG9uZWR4Lm9yZy9ib20iLCJwcmVkaWNhdGUiOnt9fQ==");
+    let old = bundle("eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjAuMSIsInN1YmplY3QiOlt7Im5hbWUiOiJvbGQudGFyLmd6In1dLCJwcmVkaWNhdGVUeXBlIjoiaHR0cHM6Ly9zbHNhLmRldi9wcm92ZW5hbmNlL3YwLjIiLCJwcmVkaWNhdGUiOnsiYnVpbGRlciI6eyJpZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS94In19fQ==");
+    let unreadable = r#"{"bundle":{"messageSignature":{}}}"#;
+    let files = [
+        (
+            "sbom.cdx.json",
+            1,
+            format!(r#"{{"attestations":[{sbom}]}}"#),
+        ),
+        ("old.tar.gz", 2, format!(r#"{{"attestations":[{old}]}}"#)),
+        (
+            "mixed.zip",
+            3,
+            format!(r#"{{"attestations":[{unreadable},{old}]}}"#),
+        ),
+    ];
+    let asset =
+        |name: &str, n: u32| format!(r#"{{"name":"{name}","size":1,"digest":"{}"}}"#, digest(n));
+    let release = |id: u64, draft: bool, at: &str, assets: &str| {
+        format!(
+            r#"{{"id":{id},"tag_name":"v{id}","name":"v{id}","draft":{draft},"prerelease":false,"published_at":"{at}","author":{},"assets":[{assets}]}}"#,
+            user(2)
+        )
+    };
+    let attached = files
+        .iter()
+        .map(|(name, n, _)| asset(name, *n))
+        .collect::<Vec<_>>();
+    // the files of a draft and of a release before the period are not looked up.
+    let listing = [
+        release(92, false, "2026-03-20T10:00:00Z", &attached.join(",")),
+        release(93, true, "2026-03-21T10:00:00Z", &asset("next.tar.gz", 4)),
+        release(91, false, "2025-11-01T10:00:00Z", &asset("older.tar.gz", 5)),
+    ];
+    responses.insert(
+        format!("{API}/releases?per_page=100"),
+        (200, format!("[{}]", listing.join(","))),
+    );
+    for (_, n, body) in files {
+        responses.insert(
+            format!("{API}/attestations/{}?per_page=100", digest(n)),
+            (200, body),
+        );
+    }
+    let (mut collection, _) = collect(&responses);
+    let release = "github:example/service release v92";
+    let statement = collection.statement_about(release, "attestations").unwrap();
+    let files = &statement.reading.value().unwrap()["files"];
+    assert_eq!(
+        files[1]["attestations"],
+        serde_json::json!([{ "predicate_type": "https://slsa.dev/provenance/v0.2", "subjects": ["old.tar.gz"] }])
+    );
+    assert_eq!(
+        files[2]["gap"],
+        "an attestation holds no in-toto statement divinate can read"
+    );
+    let outcome = |kind: &str, asset: &str, collection: &Collection| {
+        let step = format!("process: p\nitems:\n  kind: {kind}\nsteps:\n  - name: s\n    attestation: provenance\n    asset: '{asset}'\n");
+        checked_with(&step, collection).rows[0].outcomes[0].clone()
+    };
+    assert_eq!(
+        outcome("release", "*.cdx.json", &collection),
+        Outcome::Broken("no attached file *.cdx.json has a provenance attestation".into())
+    );
+    assert_eq!(outcome("release", "old*", &collection), Outcome::Kept);
+    assert_eq!(
+        outcome("ticket", "*", &collection),
+        Outcome::NotApplicable("a ticket has no attached files".into())
+    );
+    collection
+        .contents
+        .derived
+        .statements
+        .retain(|statement| statement.aspect != "attestations");
+    assert_eq!(
+        outcome("release", "*", &collection),
+        Outcome::CannotTell(format!(
+            "the attestations of {release} were not read in this collection"
+        ))
+    );
+}
+
 #[test]
 fn a_process_can_ask_for_numbers() {
     let (collection, _) = collect(&repository(3));

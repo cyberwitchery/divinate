@@ -1,0 +1,74 @@
+{
+  "attestations": [
+    {
+      "repository_id": 1143700109,
+      "bundle_url": "https://tmaproduction.blob.core.windows.net/attestations/1143700109/2026/12/05/76828007.json.sn",
+      "initiator": "user",
+      "bundle": {
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {
+          "tlogEntries": [
+            {
+              "logIndex": "4273196854",
+              "logId": {
+                "keyId": "wNI9atQGlz+VWfO6LRygH4QUfY/8W4RFwiT5i5WRgB0="
+              },
+              "kindVersion": {
+                "kind": "dsse",
+                "version": "0.0.1"
+              },
+              "integratedTime": "1796477328",
+              "inclusionPromise": {
+                "signedEntryTimestamp": "trimmed"
+              },
+              "inclusionProof": {
+                "logIndex": "4151292592",
+                "rootHash": "gyp4Rw/b8DkWEb8zWSdKNowbCyoHhaA8TP4Tibo7F3Y=",
+                "treeSize": "4151292593",
+                "hashes": [
+                  "c+uif0rQVACAa15wfjLGMu0S1dB7KmAGKslnciMj9s8=",
+                  "1G71H8LBbZZA48//zAuwR8Hc3oreAUb94n6Zi9D6Lg4=",
+                  "tLyQaHrZoz7uiJ1Shf5JpLwAg78BmZZP1iDMNKvoKIE=",
+                  "reneOaXCbkI3DtctLvBjprKCEqKeVBjLY8Y4YiXSUrA=",
+                  "NIIyEVMBpKc6xi8Kr0A3Wd38T5VYkNckbsB3WpQgzD8=",
+                  "fey/2ORY9ngVO4RUVRE5B7l0bbI1MAWGJRfQt8syS88=",
+                  "Agt5828ApI5zdmgEqhzkpW3fv4clw17YezAWWoUx800=",
+                  "GVFvXN7PYLYdlbbsL2jaadyEBLJpeljl9E+bSiczoNE=",
+                  "1W1prLVG0qlunCfVujInF5ITBwWlO1g6jxiCyuNSn1Y=",
+                  "tjzln4io8th0V4jMY6VGDSpkRJ49VsC+h+l/heaBG/0=",
+                  "8kSWF6XyvPgxk73lEQo85JGh2kQVbpofElNzWbFAy0Y=",
+                  "lfOATxtKo13SU57tqODd3Oi4JpqbOPevGzoT68XXr34=",
+                  "PHtr59wu3lrGqUfYpv+YrvDF1s77vgtNTdfVQcSTN/A=",
+                  "tcTf9WkybYtRKnVTOFA4o8iCJfahZEg93ZmVdQHQEvY=",
+                  "xduSHs5PUbAm61GC7xkxZwi+qAxfnkCz3AczA1NsxT4=",
+                  "dPVUgsZ63CnVNIKEYIvFaPnDRf7T99m/S8kwoh8cX0c=",
+                  "yznKUifjcNgdsio4X7Umz1O2L3z0M+cVcIDsnwwhJ/c=",
+                  "k0+Z1T6dI0Tgluh54oO/hnxtuoW22MqFIjVTPYeUJGU=",
+                  "1DaDKzrCNNBhmSdY5vFjz+NpAmxmYfYEgBCdPLrMP1A=",
+                  "xH/DCseLHr9eKoYT8qsORZK7zVdEGYWHuVtsVrD95wY="
+                ],
+                "checkpoint": {
+                  "envelope": "trimmed"
+                }
+              },
+              "canonicalizedBody": "trimmed"
+            }
+          ],
+          "timestampVerificationData": {},
+          "certificate": {
+            "rawBytes": "trimmed"
+          }
+        },
+        "dsseEnvelope": {
+          "payload": "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoidW5zYWZlLWJ1ZGdldC12MC42LjEteDg2XzY0LXVua25vd24tbGludXgtZ251LnRhci5neiIsImRpZ2VzdCI6eyJzaGEyNTYiOiJmZmFhOGVjNmFiYjc0MDIyNmYwYzZjYjcxNGJiMjc3M2VjNjZmY2MzMmI0Mjc4MzE4YmJmN2ViYzdhZTI5OTAzIn19XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vc2xzYS5kZXYvcHJvdmVuYW5jZS92MSIsInByZWRpY2F0ZSI6eyJidWlsZERlZmluaXRpb24iOnsiYnVpbGRUeXBlIjoiaHR0cHM6Ly9hY3Rpb25zLmdpdGh1Yi5pby9idWlsZHR5cGVzL3dvcmtmbG93L3YxIiwiZXh0ZXJuYWxQYXJhbWV0ZXJzIjp7IndvcmtmbG93Ijp7InJlZiI6InJlZnMvdGFncy92MC42LjEiLCJyZXBvc2l0b3J5IjoiaHR0cHM6Ly9naXRodWIuY29tL2N5YmVyd2l0Y2hlcnkvdW5zYWZlLWJ1ZGdldCIsInBhdGgiOiIuZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLnltbCJ9fSwiaW50ZXJuYWxQYXJhbWV0ZXJzIjp7ImdpdGh1YiI6eyJldmVudF9uYW1lIjoicHVzaCIsInJlcG9zaXRvcnlfaWQiOiIxMTQzNzAwMTA5IiwicmVwb3NpdG9yeV9vd25lcl9pZCI6IjI1NDYzMjMzOCIsInJ1bm5lcl9lbnZpcm9ubWVudCI6ImdpdGh1Yi1ob3N0ZWQifX0sInJlc29sdmVkRGVwZW5kZW5jaWVzIjpbeyJ1cmkiOiJnaXQraHR0cHM6Ly9naXRodWIuY29tL2N5YmVyd2l0Y2hlcnkvdW5zYWZlLWJ1ZGdldEByZWZzL3RhZ3MvdjAuNi4xIiwiZGlnZXN0Ijp7ImdpdENvbW1pdCI6Ijc2MDc1ZmE0ZDhkOTc1ZGRiYWI3MjM0ZmViMDBhOWE3NTFlMDdmMjkifX1dfSwicnVuRGV0YWlscyI6eyJidWlsZGVyIjp7ImlkIjoiaHR0cHM6Ly9naXRodWIuY29tL2N5YmVyd2l0Y2hlcnkvdW5zYWZlLWJ1ZGdldC8uZ2l0aHViL3dvcmtmbG93cy9yZWxlYXNlLnltbEByZWZzL3RhZ3MvdjAuNi4xIn0sIm1ldGFkYXRhIjp7Imludm9jYXRpb25JZCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9jeWJlcndpdGNoZXJ5L3Vuc2FmZS1idWRnZXQvYWN0aW9ucy9ydW5zLzQ3NTI1MDM1MjIzL2F0dGVtcHRzLzEifX19fQ==",
+          "payloadType": "application/vnd.in-toto+json",
+          "signatures": [
+            {
+              "sig": "MEQCIAWye5v7VzaDAkl6NPsa5wa+pxj/WGs6F8NxkY0aVgp/AiAt+zEKFgQ3RTFd0KD+4Y/9SrDHSyhMkkvG9prudh+jgw=="
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

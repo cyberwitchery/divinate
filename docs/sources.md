@@ -78,6 +78,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
 | changed files | the pull request’s file list | the merge request’s diffs | |
 | releases | releases and their assets | releases and their asset links | |
+| attestations of attached files | artifact attestations | not read | not read |
 | findings | code scanning, dependabot, and secret scanning alerts | | |
 
 ## github
@@ -105,8 +106,14 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   description of a ticket or pull request is kept as github returns it.
 - **releases.** drafts are left out. github reports a sha-256 checksum for
   each attached file, and divinate keeps it.
+- **attestations.** divinate looks up the artifact attestations the
+  repository keeps for each file attached to a release of the period, by its
+  checksum. files with the same checksum share one reading. github answers
+  “not found” for a file it keeps none for, and that’s recorded as none. a
+  file without a checksum can’t be looked up. divinate keeps what each
+  attestation says and doesn’t check its signature.
 - **how long it takes.** expect about five requests per pull request in the
-  period.
+  period, and one per file attached to a release in it.
 
 ## gitlab
 

@@ -37,6 +37,8 @@ pub const PULL_REQUEST: &str = "github/pull-request/v1";
 pub const FILES: &str = "github/pull-request-files/v1";
 /// every release of one repository.
 pub const RELEASES: &str = "github/releases/v1";
+/// the attestations github keeps for one attached file, by its checksum.
+pub const ATTESTATIONS: &str = "github/attestations/v1";
 /// the check runs on the commit a pull request proposes.
 pub const CHECK_RUNS: &str = "github/check-runs/v1";
 /// the commit statuses on the commit a pull request proposes.
@@ -272,18 +274,41 @@ fn one_repository(
             governed(reader, &target, transcripts)?;
         }
     }
-    transcripts.push(reader.read(
-        RELEASES,
-        &subject,
-        &period,
-        format!("{base}/releases?per_page=100"),
-    )?);
+    releases(reader, &subject, &base, &period, transcripts)?;
     for (resource, path) in [
         (CODE_SCANNING, "code-scanning/alerts?state=all&per_page=100"),
         (DEPENDABOT, "dependabot/alerts?per_page=100"),
         (SECRET_SCANNING, "secret-scanning/alerts?per_page=100"),
     ] {
         transcripts.push(reader.read(resource, &subject, &period, format!("{base}/{path}"))?);
+    }
+    Ok(())
+}
+
+/// the releases of a repository, and the attestations of each file attached
+/// to one published in the period.
+fn releases(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    period: &[(&str, &str)],
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let listing = reader.read(
+        RELEASES,
+        subject,
+        period,
+        format!("{base}/releases?per_page=100"),
+    )?;
+    let digests = super::releases::digests(&listing);
+    transcripts.push(listing);
+    for digest in digests {
+        transcripts.push(reader.read(
+            ATTESTATIONS,
+            subject,
+            &[("digest", digest.as_str())],
+            format!("{base}/attestations/{digest}?per_page=100"),
+        )?);
     }
     Ok(())
 }
