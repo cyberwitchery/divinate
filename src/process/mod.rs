@@ -385,16 +385,18 @@ pub enum Setting {
     StaleApprovalsDismissed,
     /// the rules on the branch apply to admins too.
     AdminsIncluded,
-    /// a rule on the branch blocks force pushes. who may bypass a github
-    /// ruleset is not read.
+    /// a rule on the branch blocks force pushes, whoever may bypass it.
     ForcePushesBlocked,
+    /// no rule on the branch lets anyone go around it.
+    NobodyMayBypass,
 }
 
 impl Setting {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 4] = [
         Self::StaleApprovalsDismissed,
         Self::AdminsIncluded,
         Self::ForcePushesBlocked,
+        Self::NobodyMayBypass,
     ];
 
     /// the setting in the words a definition uses.
@@ -404,6 +406,7 @@ impl Setting {
             Self::StaleApprovalsDismissed => "stale approvals dismissed",
             Self::AdminsIncluded => "admins included",
             Self::ForcePushesBlocked => "force pushes blocked",
+            Self::NobodyMayBypass => "nobody may bypass",
         }
     }
 }

@@ -228,6 +228,8 @@ branches:
     without: [push, force push]
   - name: history kept
     setting: force pushes blocked
+  - name: no exceptions
+    setting: nobody may bypass
 ```
 
 every rule has a `name` and exactly one of these:
@@ -245,17 +247,23 @@ recorded about its protection:
 | setting | github | gitlab | azure devops |
 |---|---|---|---|
 | `stale approvals dismissed` | a review requirement of branch protection or a ruleset dismisses stale reviews | a review is required and the project resets approvals on push | a minimum reviewers policy resets votes on push |
-| `admins included` | branch protection includes administrators, and no ruleset applies | not recorded | not recorded |
+| `admins included` | branch protection, if there is any, includes administrators, and no ruleset that applies lets organisation admins or a repository role bypass it | not recorded | not recorded |
 | `force pushes blocked` | branch protection does not allow force pushes, or a ruleset blocks them | every protected branch rule that matches does not allow force pushes | not recorded |
+| `nobody may bypass` | branch protection, if there is any, includes administrators and lets nobody skip its pull requests, and every ruleset that applies has an empty bypass list | not recorded | not recorded |
 
 on github, a branch with neither branch protection nor a ruleset has none of
 them. github applies branch protection and rulesets together, so what one of
 them requires holds even when the other could not be read, and anything less
-is `cannot tell`. divinate does not read who may bypass a ruleset, so a branch
-that a ruleset also applies to cannot keep `admins included`, and a ruleset
-that blocks force pushes keeps `force pushes blocked` even if someone may
-bypass it. a branch that requires no review has no `stale approvals
-dismissed` on any platform. a setting the platform does not record is
+is `cannot tell`. divinate reads the bypass list of each ruleset that applies,
+but github shows it only to a credential that may edit the ruleset, and a list
+it doesn’t show is `cannot tell`, never nobody. github names a repository role
+on a bypass list only by a number, so a role on the list is `cannot tell` for
+`admins included`. a team, an app, a deploy key, or a single account on a list
+doesn’t break `admins included`, but it does break `nobody may bypass`. a
+ruleset that blocks force pushes keeps `force pushes blocked` even if someone
+may bypass it, so ask for `nobody may bypass` as well when that matters. a
+branch that requires no review has no `stale approvals dismissed` on any
+platform. a setting the platform does not record is
 `cannot tell`.
 
 the rules are checked for every branch in the collection, which means the

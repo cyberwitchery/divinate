@@ -1075,6 +1075,8 @@ branches:
     setting: admins included
   - name: history kept
     setting: force pushes blocked
+  - name: no exceptions
+    setting: nobody may bypass
 ";
 
 #[test]
@@ -1091,6 +1093,7 @@ fn a_branch_rule_names_one_setting_in_words() {
             Some("stale approvals dismissed"),
             Some("admins included"),
             Some("force pushes blocked"),
+            Some("nobody may bypass"),
         ]
     );
     let refused = |text: &str, why: &str| {
@@ -1099,7 +1102,7 @@ fn a_branch_rule_names_one_setting_in_words() {
     };
     refused(
         "process: p\nbranches:\n  - name: r\n    setting: signed commits\n",
-        "`setting` is one of `stale approvals dismissed`, `admins included`, `force pushes blocked`, not \"signed commits\"",
+        "`setting` is one of `stale approvals dismissed`, `admins included`, `force pushes blocked`, `nobody may bypass`, not \"signed commits\"",
     );
     refused(
         "process: p\nbranches:\n  - name: r\n    setting: admins included\n    approvals: 1\n",
@@ -1136,29 +1139,36 @@ fn a_branch_is_checked_for_its_settings_on_github() {
             Outcome::Broken("no review is required".into()),
             Outcome::Broken("the branch is not protected".into()),
             Outcome::Broken("neither branch protection nor a ruleset blocks force pushes".into()),
+            Outcome::Broken("the branch is not protected".into()),
         ]
     );
     let protected = format!("{API}/branches/main/protection");
     let rulesets = format!("{API}/rules/branches/main?per_page=100");
     responses.insert(protected.clone(), protection(true, false, false));
     responses.insert(rulesets.clone(), (200, RULESETS.to_owned()));
+    for id in [25_620_041, 26_609_762] {
+        responses.insert(format!("{API}/rulesets/{id}"), ruleset(id, None));
+    }
     assert_eq!(
         main(&responses),
         [
             Outcome::Kept,
             Outcome::Broken("branch protection does not apply to admins".into()),
             Outcome::Kept,
+            Outcome::Broken("branch protection may be bypassed by admins".into()),
         ]
     );
-    // admins are bound by classic protection, but a ruleset's bypass list is
-    // not read. a ruleset blocks force pushes that protection allows.
+    // admins are bound by classic protection, but the rulesets' bypass lists
+    // are hidden. a ruleset blocks force pushes that protection allows.
     responses.insert(protected.clone(), protection(false, true, true));
+    let hidden = "who may bypass ruleset 25620041 was not read (github shows it only to a credential that may edit the ruleset)";
     assert_eq!(
         main(&responses),
         [
             Outcome::Broken("approvals stay after a push".into()),
-            Outcome::CannotTell("rulesets govern it, and who may bypass them is not read".into()),
+            Outcome::CannotTell(hidden.into()),
             Outcome::Kept,
+            Outcome::CannotTell(hidden.into()),
         ]
     );
     responses.insert(rulesets.clone(), (200, "[]".to_owned()));
@@ -1167,7 +1177,7 @@ fn a_branch_is_checked_for_its_settings_on_github() {
             .iter()
             .map(Outcome::label)
             .collect::<Vec<_>>(),
-        ["broken", "kept", "broken"]
+        ["broken", "kept", "broken", "kept"]
     );
     // with the rulesets unread, only what protection itself shows is known.
     responses.insert(
@@ -1187,6 +1197,9 @@ fn a_branch_is_checked_for_its_settings_on_github() {
             ),
             Outcome::CannotTell(unread.into()),
             Outcome::CannotTell(unread.into()),
+            Outcome::CannotTell(
+                "who may bypass rulesets was not read (permission denied: HTTP 403: Resource not accessible by integration)".into()
+            ),
         ]
     );
     responses.insert(protected, protection(true, false, false));
@@ -1195,7 +1208,97 @@ fn a_branch_is_checked_for_its_settings_on_github() {
             .iter()
             .map(Outcome::label)
             .collect::<Vec<_>>(),
-        ["kept", "broken", "kept"]
+        ["kept", "broken", "kept", "broken"]
+    );
+}
+
+/// a ruleset as github shows it, with its bypass list only when `actors` is set.
+fn ruleset(id: u64, actors: Option<&str>) -> (u16, String) {
+    let listed = actors.map_or_else(String::new, |actors| {
+        format!(r#""bypass_actors":{actors},"#)
+    });
+    (
+        200,
+        format!(
+            r#"{{"id":{id},"name":"protect_main","target":"branch","source_type":"Repository","source":"example/service","enforcement":"active",{listed}"current_user_can_bypass":"never"}}"#
+        ),
+    )
+}
+
+const BYPASS: &str = r"
+process: bypass
+branches:
+  - name: admins bound
+    setting: admins included
+  - name: no exceptions
+    setting: nobody may bypass
+";
+
+#[test]
+fn who_may_bypass_a_ruleset_is_read_once_and_decides_both_settings() {
+    let mut responses = repository(3);
+    let protected = format!("{API}/branches/main/protection");
+    responses.insert(protected.clone(), protection(true, true, false));
+    for branch in ["main", "release"] {
+        responses.insert(
+            format!("{API}/rules/branches/{branch}?per_page=100"),
+            (200, RULESETS.to_owned()),
+        );
+    }
+    let first = format!("{API}/rulesets/25620041");
+    let second = format!("{API}/rulesets/26609762");
+    responses.insert(first.clone(), ruleset(25_620_041, Some("[]")));
+    responses.insert(second.clone(), ruleset(26_609_762, Some("[]")));
+    let main = |responses: &BTreeMap<String, (u16, String)>| {
+        let (collection, transcripts) = collect(responses);
+        let read = transcripts
+            .iter()
+            .filter(|transcript| transcript.contents.resource == "github/ruleset/v1")
+            .count();
+        assert_eq!(read, 2);
+        checked_with(BYPASS, &collection).branches[0]
+            .outcomes
+            .clone()
+    };
+    assert_eq!(main(&responses), [Outcome::Kept, Outcome::Kept]);
+    let team = r#"[{"actor_id":234,"actor_type":"Team","bypass_mode":"always"}]"#;
+    responses.insert(second, ruleset(26_609_762, Some(team)));
+    let by_team = Outcome::Broken("ruleset 26609762 may be bypassed by team 234".into());
+    assert_eq!(main(&responses), [Outcome::Kept, by_team.clone()]);
+    let admins =
+        r#"[{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"pull_request"}]"#;
+    responses.insert(first.clone(), ruleset(25_620_041, Some(admins)));
+    let by_admins = Outcome::Broken("ruleset 25620041 lets organisation admins bypass it".into());
+    assert_eq!(main(&responses)[0], by_admins);
+    responses.insert(
+        protected.clone(),
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+        ),
+    );
+    assert_eq!(main(&responses)[0], by_admins);
+    responses.insert(protected, protection(true, true, false));
+    let role = r#"[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]"#;
+    responses.insert(first.clone(), ruleset(25_620_041, Some(role)));
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::CannotTell(
+                "ruleset 25620041 lets repository role 5 bypass it, and github does not say which role that is".into()
+            ),
+            Outcome::Broken("ruleset 25620041 may be bypassed by repository role 5".into()),
+        ]
+    );
+    responses.insert(first, ruleset(25_620_041, None));
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::CannotTell(
+                "who may bypass ruleset 25620041 was not read (github shows it only to a credential that may edit the ruleset)".into()
+            ),
+            by_team,
+        ]
     );
 }
 
@@ -1233,6 +1336,9 @@ fn a_setting_a_pack_does_not_record_names_the_pack() {
             ),
             Outcome::CannotTell(
                 "the pack sample records nothing about whether force pushes are allowed".into()
+            ),
+            Outcome::CannotTell(
+                "the pack sample records nothing about who may bypass its rules".into()
             ),
         ]
     );

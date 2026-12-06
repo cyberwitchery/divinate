@@ -39,6 +39,7 @@ pub fn summary(statement: &Statement) -> String {
         aspect::BRANCH_RULES => rules_summary(value),
         aspect::REVIEW_POLICY => review_summary(value),
         aspect::REQUIRED_CHECKS => checks_summary(value),
+        aspect::BYPASS_LIST => bypass_summary(value),
         _ => "recorded".into(),
     }
 }
@@ -108,6 +109,70 @@ fn rules_summary(value: &Value) -> String {
         "no rules".into()
     } else {
         types.join(", ")
+    }
+}
+
+fn bypass_summary(value: &Value) -> String {
+    let lists = items(value, "lists");
+    if lists.is_empty() {
+        return "no rules".into();
+    }
+    let mut parts = Vec::new();
+    for list in lists {
+        let source = list["source"].as_str().unwrap_or("unknown source");
+        if list.get("gap").is_some() {
+            parts.push(format!("{source} not read"));
+            continue;
+        }
+        let mut who = bypassers(list);
+        if list.get("admins") == Some(&Value::Null) {
+            who.insert(0, "admins perhaps".into());
+        }
+        if !who.is_empty() {
+            parts.push(format!("{} ({source})", who.join(", ")));
+        }
+    }
+    if parts.is_empty() {
+        "nobody".into()
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// who one readable entry of a bypass list is known to let through, in words.
+#[must_use]
+pub fn bypassers(list: &Value) -> Vec<String> {
+    let mut who = Vec::new();
+    if list["admins"] == Value::Bool(true) {
+        who.push("admins".to_owned());
+    }
+    who.extend(
+        items(list, "pull_requests")
+            .iter()
+            .chain(items(list, "actors"))
+            .map(bypasser),
+    );
+    who
+}
+
+/// one actor of a bypass list, in words.
+#[must_use]
+pub fn bypasser(actor: &Value) -> String {
+    let kind = actor["actor_type"].as_str().unwrap_or_default();
+    let id = actor["actor_id"]
+        .as_u64()
+        .map_or_else(String::new, |id| format!(" {id}"));
+    match (kind, actor["name"].as_str()) {
+        ("User", Some(name)) => name.to_owned(),
+        ("Team", Some(name)) => format!("team {name}"),
+        ("Integration", Some(name)) => format!("app {name}"),
+        ("OrganizationAdmin", _) => "organisation admins".into(),
+        ("DeployKey", _) => "deploy keys".into(),
+        ("RepositoryRole", _) => format!("repository role{id}"),
+        ("Team", None) => format!("team{id}"),
+        ("Integration", None) => format!("app{id}"),
+        ("User", None) => format!("user{id}"),
+        (other, _) => format!("{other}{id}"),
     }
 }
 

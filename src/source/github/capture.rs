@@ -23,6 +23,8 @@ pub const REPOSITORIES: &str = "github/organisation-repositories/v1";
 pub const BRANCH_PROTECTION: &str = "github/branch-protection/v1";
 /// the active rules that apply to one branch, from repository and organisation rulesets.
 pub const BRANCH_RULES: &str = "github/branch-rules/v1";
+/// one ruleset that applies to a repository, with who may bypass it.
+pub const RULESET: &str = "github/ruleset/v1";
 /// one repository.
 pub const REPOSITORY: &str = "github/repository/v1";
 /// the issues and pull requests of one repository updated since a time.
@@ -126,7 +128,8 @@ fn organisation(
     Ok(())
 }
 
-/// the two readings behind a branch's protection, review policy, and checks.
+/// the readings behind a branch's protection, review policy, checks, and who
+/// may bypass them. a ruleset already read for the repository is not read again.
 fn branch_settings(
     reader: &mut Reader,
     owner: &str,
@@ -137,19 +140,35 @@ fn branch_settings(
     let subject = format!("github:{owner}/{repository}");
     let base = format!("{ORIGIN}/repos/{owner}/{}", percent_encode(repository));
     let encoded = percent_encode(branch);
-    for (resource, path) in [
-        (BRANCH_PROTECTION, format!("branches/{encoded}/protection")),
-        (
-            BRANCH_RULES,
-            format!("rules/branches/{encoded}?per_page=100"),
-        ),
-    ] {
-        transcripts.push(reader.read(
-            resource,
-            &subject,
-            &[("branch", branch)],
-            format!("{base}/{path}"),
-        )?);
+    let parameters = [("branch", branch)];
+    transcripts.push(reader.read(
+        BRANCH_PROTECTION,
+        &subject,
+        &parameters,
+        format!("{base}/branches/{encoded}/protection"),
+    )?);
+    let rules = reader.read(
+        BRANCH_RULES,
+        &subject,
+        &parameters,
+        format!("{base}/rules/branches/{encoded}?per_page=100"),
+    )?;
+    let named = super::facts::rulesets(&rules);
+    transcripts.push(rules);
+    for id in named.iter().map(u64::to_string) {
+        let read = transcripts.iter().any(|transcript| {
+            transcript.contents.resource == RULESET
+                && transcript.contents.subject == subject
+                && transcript.parameter("ruleset") == Some(id.as_str())
+        });
+        if !read {
+            transcripts.push(reader.read(
+                RULESET,
+                &subject,
+                &[("ruleset", &id)],
+                format!("{base}/rulesets/{id}"),
+            )?);
+        }
     }
     Ok(())
 }
