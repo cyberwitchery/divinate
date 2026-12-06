@@ -148,11 +148,11 @@ fn attested<'a>(
 }
 
 /// what the attestations of one reading say. github answers 404 when it keeps
-/// none for the file.
+/// none for the file. a 404 after a page was read is a gap.
 fn attestations(reading: &Transcript) -> std::result::Result<Vec<Value>, String> {
     match &reading.contents.termination {
         Termination::Exhausted => {}
-        Termination::NotFound { .. } => return Ok(Vec::new()),
+        Termination::NotFound { .. } if reading.bodies().next().is_none() => return Ok(Vec::new()),
         other => return Err(other.gap().unwrap_or_default()),
     }
     let mut found = Vec::new();

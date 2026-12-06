@@ -1136,6 +1136,39 @@ fn each_attached_file_is_read_with_what_its_attestations_say() {
 }
 
 #[test]
+fn a_404_after_a_page_is_a_gap_not_none() {
+    let mut responses = attested();
+    let first = format!("{API}/attestations/sha256:ffaa8ec6abb740226f0c6cb714bb2773ec66fcc32b4278318bbf7ebc7ae29903?per_page=100");
+    let second = format!("{first}&after=Y3Vyc29y");
+    let (status, body) = responses.remove(&first).unwrap();
+    let (collection, _) = common::collect("github:example/service", FROM, NOW, |url| {
+        if url == first {
+            let next = format!("<{second}>; rel=\"next\"");
+            (
+                status,
+                BTreeMap::from([("link".to_owned(), next)]),
+                body.clone(),
+            )
+        } else if url == second {
+            (
+                404,
+                BTreeMap::new(),
+                r#"{"message":"Not Found"}"#.to_owned(),
+            )
+        } else {
+            common::answer(responses.get(url), url)
+        }
+    });
+    let statement = collection
+        .statement_about("github:example/service release v0.6.1", "attestations")
+        .unwrap();
+    assert_eq!(
+        statement.reading.value().unwrap()["files"][0]["gap"],
+        "not found, or not visible to this credential: HTTP 404: Not Found"
+    );
+}
+
+#[test]
 fn an_attestation_is_asked_for_in_words() {
     let refused = |text: &str, why: &str| {
         let error = definition(text).unwrap_err().to_string();
