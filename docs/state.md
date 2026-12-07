@@ -189,6 +189,28 @@ there for slsa provenance v1; any other attestation has only its
 `predicate_type` and `subjects`. the signatures of the attestations are not
 checked: the record says what they claim, not that the claim is genuine.
 
+a github release has a fourth statement, with the aspect `commit`. it holds
+the commit the release’s tag points to, through any annotated tags, and for
+each branch the collection read whether its history holds that commit:
+
+```json
+{
+  "tag": "v0.6.1",
+  "commit": "76075fa4d8d975ddbab7234feb00a9a751e07f29",
+  "branches": [
+    { "branch": "github.com/branch/1143700109/main", "name": "main", "contains": true }
+  ]
+}
+```
+
+`contains` is as of the collection. a branch that couldn’t be compared has a
+`gap` with the reason instead, and the statement a note that names it. when
+the commit itself couldn’t be read (the tag is gone, the answer was a 403 or a
+5xx, the tag points to something other than a commit, or through more than
+four annotated tags), the whole statement is a gap with the reason. whether a
+branch is protected is in that branch’s own statements, which the `branch`
+entity names.
+
 the second has the aspect `events` and lists the events that happened to it.
 when a part of them couldn’t be read (say the ci results, while the reviews
 could), its value has an `unread` entry with the kinds of event that are

@@ -44,5 +44,8 @@ no verdicts.
 - on github, read the attestations of each file attached to a release, and
   let a step ask for one with `attestation: provenance`. their signatures are
   not checked
+- on github, read the commit each release was made from and which of the
+  branches read hold it, and let a step ask for it with `commit: on a
+  protected branch`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

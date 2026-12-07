@@ -79,6 +79,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | changed files | the pull request’s file list | the merge request’s diffs | |
 | releases | releases and their assets | releases and their asset links | |
 | attestations of attached files | artifact attestations | not read | not read |
+| the commit a release was made from | the release’s tag, and a comparison with each branch read | not read | not read |
 | findings | code scanning, dependabot, and secret scanning alerts | | |
 
 ## github
@@ -112,8 +113,14 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   “not found” for a file it keeps none for, and that’s recorded as none. a
   file without a checksum can’t be looked up. divinate keeps what each
   attestation says and doesn’t check its signature.
+- **release commits.** divinate reads the tag of each release of the period
+  and follows annotated tags, at most four, to the commit. it then compares
+  each branch whose settings it read with that commit, once per commit:
+  github’s `behind` or `identical` means the branch’s history holds it. that
+  is as of the collection.
 - **how long it takes.** expect about five requests per pull request in the
-  period, and one per file attached to a release in it.
+  period, one per file attached to a release in it, and for each release one
+  for its tag, one per annotated tag, and one per branch read.
 
 ## gitlab
 

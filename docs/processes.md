@@ -74,7 +74,7 @@ listed in [reading the record](record.md): `comment`, `closed`, `approval`,
 
 a step can have `within` or `before`, but not both.
 
-three kinds of step ask for something other than an event, and are written
+four kinds of step ask for something other than an event, and are written
 without `event`:
 
 | key | meaning |
@@ -82,6 +82,7 @@ without `event`:
 | `label` | the item has a label matching one of these patterns |
 | `asset` | the release has an attached file whose name matches one of these patterns |
 | `attestation` | the release has an attached file with an attestation of this kind. with `asset`, only the files that match count |
+| `commit` | the commit the release was made from is where these words say |
 
 a few of these are easier to understand in an example. this one is about pull
 requests: each one merged into a default branch needs as many approvals as the
@@ -225,6 +226,35 @@ when the platform doesn’t read attestations, or when the collection was made
 by a version of divinate that didn’t. divinate doesn’t check the signatures of
 attestations: `kept` means the platform holds an attestation that claims
 provenance for the file, not that the claim was verified.
+
+a step can ask where the commit a release was made from is. this rule wants
+every release made from a commit that went through a protected branch:
+
+```yaml
+process: releases
+items:
+  kind: release
+steps:
+  - name: from a protected branch
+    commit: on a protected branch
+```
+
+`commit` names the place in words:
+
+| commit | github | gitlab | azure devops |
+|---|---|---|---|
+| `on a protected branch` | the commit the release’s tag points to is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | not read | not read |
+
+the branches read are the default branch and the branches the changes of the
+period go into. the step is kept when one of them is protected and holds the
+commit. it is broken when every branch read was compared with the commit and
+none of those that hold it is protected. it is `cannot tell` when the commit
+couldn’t be read, when no protected branch is known to hold it and a
+comparison or a branch’s protection couldn’t be read, when the platform
+doesn’t read the commit, or when the collection was made by a version of
+divinate that didn’t. whether a branch holds the commit is as of the
+collection: a branch that is later reset no longer holds it, and one the
+commit is merged into later does.
 
 a release also has one event, `published`, so `event: published` with `by:
 [alice, bob]` checks that only certain people cut releases.

@@ -1,19 +1,30 @@
-//! releases: what a repository gave out, what was attached to it, and what
-//! the attestations of each attached file say.
+//! releases: what a repository gave out, what was attached to it, what the
+//! attestations of each attached file say, and the commit it was made from.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::capture::{ATTESTATIONS, RELEASES};
+use super::capture::{ANNOTATED_TAG, ATTESTATIONS, COMPARISON, RELEASES, TAG};
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
 use crate::source::build::{all, find, items, Span};
+use crate::source::work::Commit;
 use crate::source::work::{Release, Work};
 use crate::transcript::{Termination, Transcript};
 
 const SLSA_PROVENANCE_V1: &str = "https://slsa.dev/provenance/v1";
+/// how many annotated tags are followed from a release's tag to its commit.
+pub(super) const DEREFERENCES: usize = 4;
+
+/// what a tag, or an annotated tag, points to.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Commit(String),
+    Tag(String),
+    Other(String),
+}
 
 /// the releases of a listing published in its period. a draft is not
 /// published, and is left out.
@@ -52,10 +63,46 @@ pub(super) fn digests(listing: &Transcript) -> BTreeSet<String> {
         .collect()
 }
 
-/// derive the releases of one repository published in the period, and what
-/// the attestations of their attached files say.
+/// the tags of the releases of the period, each once.
+pub(super) fn tags(listing: &Transcript) -> BTreeSet<String> {
+    published(listing)
+        .iter()
+        .filter_map(|release| release["tag_name"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// what a reading of a tag or an annotated tag says it points to. a sha that
+/// is not a git object id is not followed.
+pub(super) fn target(reading: &Transcript) -> Option<Target> {
+    if !matches!(reading.contents.termination, Termination::Exhausted) {
+        return None;
+    }
+    let body = serde_json::from_str::<Value>(reading.bodies().next()?).ok()?;
+    let sha = body["object"]["sha"]
+        .as_str()
+        .filter(|sha| object_id(sha))?;
+    Some(match body["object"]["type"].as_str()? {
+        "commit" => Target::Commit(sha.to_owned()),
+        "tag" => Target::Tag(sha.to_owned()),
+        other => Target::Other(other.to_owned()),
+    })
+}
+
+/// whether a sha is a git object id: sha-1 or sha-256, in lowercase hex.
+fn object_id(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64)
+        && sha
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// derive the releases of one repository published in the period, what the
+/// attestations of their attached files say, and the commit each was made
+/// from with whether each branch read holds it.
 pub(super) fn derive(
     repository: &Entity,
+    branches: &[Entity],
     transcripts: &[Transcript],
     work: &mut Work,
 ) -> Result<()> {
@@ -110,8 +157,97 @@ pub(super) fn derive(
         });
         from.insert(0, listing);
         work.attestations(&id, &files, note, &from)?;
+        let mut commit = made_from(tag, repository, branches, transcripts);
+        commit.from.insert(0, listing);
+        work.commit(&id, commit)?;
     }
     work.population(kind::RELEASE, aspect::RELEASES, &[listing])
+}
+
+/// the commit a release's tag points to and, for each branch read, whether
+/// its history holds that commit, with the readings that said so.
+fn made_from<'a>(
+    tag: &str,
+    repository: &Entity,
+    branches: &[Entity],
+    transcripts: &'a [Transcript],
+) -> Commit<'a> {
+    let mut from = Vec::new();
+    let commit = resolved(tag, transcripts, &mut from).map(|commit| {
+        let mut held = Vec::new();
+        for branch in branches {
+            let Some(name) = branch.name.strip_prefix(&format!("{}@", repository.name)) else {
+                continue;
+            };
+            let mut entry = json!({ "branch": branch.uid, "name": name });
+            let comparison = all(transcripts, COMPARISON).find(|reading| {
+                reading.parameter("branch") == Some(name)
+                    && reading.parameter("commit") == Some(commit.as_str())
+            });
+            match comparison.map(|reading| {
+                from.push(reading);
+                contains(reading)
+            }) {
+                Some(Ok(contains)) => entry["contains"] = Value::Bool(contains),
+                Some(Err(reason)) => entry["gap"] = Value::String(reason),
+                None => entry["gap"] = Value::String("it was not compared".into()),
+            }
+            held.push(entry);
+        }
+        json!({ "tag": tag, "commit": commit, "branches": held })
+    });
+    Commit { commit, from }
+}
+
+/// the commit a tag points to, through its annotated tags, or why it is not known.
+fn resolved<'a>(
+    tag: &str,
+    transcripts: &'a [Transcript],
+    from: &mut Vec<&'a Transcript>,
+) -> std::result::Result<String, String> {
+    let mut reading = all(transcripts, TAG)
+        .find(|reading| reading.parameter("tag") == Some(tag))
+        .ok_or("its tag was not read")?;
+    for followed in 0..=DEREFERENCES {
+        from.push(reading);
+        if let Some(reason) = reading.contents.termination.gap() {
+            return Err(reason);
+        }
+        match target(reading).ok_or("github's answer names no object the tag points to")? {
+            Target::Commit(commit) => return Ok(commit),
+            Target::Other(kind) => return Err(format!("the tag points to a {kind}, not a commit")),
+            Target::Tag(object) if followed < DEREFERENCES => {
+                reading = all(transcripts, ANNOTATED_TAG)
+                    .find(|reading| {
+                        reading.parameter("tag") == Some(tag)
+                            && reading.parameter("object") == Some(object.as_str())
+                    })
+                    .ok_or_else(|| format!("the annotated tag {object} was not read"))?;
+            }
+            Target::Tag(_) => {}
+        }
+    }
+    Err(format!(
+        "the tag points through more than {DEREFERENCES} annotated tags"
+    ))
+}
+
+/// whether a comparison of a branch with a commit says the branch's history
+/// holds the commit, or why that is not known.
+fn contains(comparison: &Transcript) -> std::result::Result<bool, String> {
+    if let Some(reason) = comparison.contents.termination.gap() {
+        return Err(reason);
+    }
+    let body = comparison
+        .bodies()
+        .next()
+        .and_then(|body| serde_json::from_str::<Value>(body).ok())
+        .unwrap_or_default();
+    match body["status"].as_str() {
+        Some("behind" | "identical") => Ok(true),
+        Some("ahead" | "diverged") => Ok(false),
+        _ => Err("github's comparison has no status divinate knows".into()),
+    }
 }
 
 /// per attached file, what its attestations say or why they could not be

@@ -1,12 +1,14 @@
 //! reading a github organisation or repository.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
 use crate::parse_time;
 use crate::source::reading::{self, failure, linked_page, percent_encode, Api, Reader};
 use crate::source::{Clock, Fetch, Period, Roots};
 use crate::transcript::{Termination, Transcript};
+
+use super::releases::Target;
 
 const ORIGIN: &str = "https://api.github.com";
 static API: Api = Api {
@@ -39,6 +41,12 @@ pub const FILES: &str = "github/pull-request-files/v1";
 pub const RELEASES: &str = "github/releases/v1";
 /// the attestations github keeps for one attached file, by its checksum.
 pub const ATTESTATIONS: &str = "github/attestations/v1";
+/// the git reference of the tag one release was made from.
+pub const TAG: &str = "github/tag/v1";
+/// one annotated tag, which names the object its tag points to.
+pub const ANNOTATED_TAG: &str = "github/annotated-tag/v1";
+/// how one commit stands to one branch: whether the branch's history holds it.
+pub const COMPARISON: &str = "github/comparison/v1";
 /// the check runs on the commit a pull request proposes.
 pub const CHECK_RUNS: &str = "github/check-runs/v1";
 /// the commit statuses on the commit a pull request proposes.
@@ -285,8 +293,9 @@ fn one_repository(
     Ok(())
 }
 
-/// the releases of a repository, and the attestations of each file attached
-/// to one published in the period.
+/// the releases of a repository, the attestations of each file attached to
+/// one published in the period, and the commit each one's tag points to with
+/// whether each branch read holds it.
 fn releases(
     reader: &mut Reader,
     subject: &str,
@@ -301,6 +310,7 @@ fn releases(
         format!("{base}/releases?per_page=100"),
     )?;
     let digests = super::releases::digests(&listing);
+    let tags = super::releases::tags(&listing);
     transcripts.push(listing);
     for digest in digests {
         transcripts.push(reader.read(
@@ -309,6 +319,54 @@ fn releases(
             &[("digest", digest.as_str())],
             format!("{base}/attestations/{digest}?per_page=100"),
         )?);
+    }
+    let branches = transcripts
+        .iter()
+        .filter(|transcript| {
+            transcript.contents.resource == BRANCH_RULES && transcript.contents.subject == subject
+        })
+        .filter_map(|transcript| transcript.parameter("branch"))
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let mut commits = BTreeSet::new();
+    for tag in tags {
+        let reading = reader.read(
+            TAG,
+            subject,
+            &[("tag", &tag)],
+            format!("{base}/git/ref/tags/{}", percent_encode(&tag)),
+        )?;
+        let mut target = super::releases::target(&reading);
+        transcripts.push(reading);
+        for _ in 0..super::releases::DEREFERENCES {
+            let Some(Target::Tag(object)) = target else {
+                break;
+            };
+            let reading = reader.read(
+                ANNOTATED_TAG,
+                subject,
+                &[("tag", &tag), ("object", &object)],
+                format!("{base}/git/tags/{object}"),
+            )?;
+            target = super::releases::target(&reading);
+            transcripts.push(reading);
+        }
+        if let Some(Target::Commit(commit)) = target {
+            commits.insert(commit);
+        }
+    }
+    for commit in &commits {
+        for branch in &branches {
+            transcripts.push(reader.read(
+                COMPARISON,
+                subject,
+                &[("branch", branch), ("commit", commit)],
+                format!(
+                    "{base}/compare/{}...{commit}?per_page=100",
+                    percent_encode(branch)
+                ),
+            )?);
+        }
     }
     Ok(())
 }

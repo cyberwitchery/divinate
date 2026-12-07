@@ -6,8 +6,9 @@ use std::fmt::Write as _;
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    duration, Attestation, By, Contribution, Count, Covered, Found, Measure, Measured, Outcome,
-    Patterns, Process, Report, Row, Rule, Selected, Selection, Setting, Step, Target, When,
+    duration, Attestation, By, Commit, Contribution, Count, Covered, Found, Measure, Measured,
+    Outcome, Patterns, Process, Report, Row, Rule, Selected, Selection, Setting, Step, Target,
+    When,
 };
 use serde_json::{json, Value};
 
@@ -649,6 +650,9 @@ impl<'a> Index<'a> {
         if let Some(attestation) = step.attestation {
             return Some(self.attested(attestation, step.asset.as_ref(), target));
         }
+        if let Some(commit) = step.commit {
+            return Some(self.made_from(commit, target));
+        }
         let (wanted, field, what) = match (&step.label, &step.asset) {
             (Some(label), _) => (label, "labels", "label"),
             (None, Some(asset)) => (asset, "assets", "attached file"),
@@ -746,6 +750,79 @@ impl<'a> Index<'a> {
                 unread.join(", ")
             ))
         }
+    }
+
+    /// whether the commit a release was made from is in the history of a
+    /// protected branch, of the branches the collection read.
+    fn made_from(&self, commit: Commit, target: &Entity) -> Outcome {
+        let Commit::OnProtectedBranch = commit;
+        if target.kind != kind::RELEASE {
+            return Outcome::NotApplicable(format!("a {} is not made from a commit", target.kind));
+        }
+        let Some(statement) = self.derived.statement(&target.uid, aspect::COMMIT) else {
+            return Outcome::CannotTell(format!(
+                "the commit of {} was not read in this collection",
+                target.name
+            ));
+        };
+        let Some(value) = statement.reading.value() else {
+            let reason = statement.reading.gap_reason().unwrap_or_default();
+            return Outcome::CannotTell(format!("its commit could not be read ({reason})"));
+        };
+        let sha = value["commit"].as_str().unwrap_or_default();
+        let mut unknown = Vec::new();
+        for branch in value["branches"].as_array().into_iter().flatten() {
+            let name = branch["name"].as_str().unwrap_or_default();
+            let protected = match branch["contains"].as_bool() {
+                Some(false) => continue,
+                Some(true) => self
+                    .derived
+                    .entity(branch["branch"].as_str().unwrap_or_default())
+                    .map_or_else(
+                        || Err(Outcome::CannotTell("it was not read".into())),
+                        |branch| self.protected(branch),
+                    ),
+                None => Err(Outcome::CannotTell(format!(
+                    "whether it holds the commit could not be read: {}",
+                    branch["gap"].as_str().unwrap_or_default()
+                ))),
+            };
+            match protected {
+                Ok(true) => return Outcome::Kept,
+                Ok(false) => {}
+                Err(Outcome::CannotTell(why)) => unknown.push(format!("{name} ({why})")),
+                Err(other) => unknown.push(format!("{name} ({})", other.label())),
+            }
+        }
+        if unknown.is_empty() {
+            Outcome::Broken(format!("no protected branch read holds commit {sha}"))
+        } else {
+            Outcome::CannotTell(format!(
+                "no protected branch read is known to hold commit {sha}, and {} could not be told",
+                unknown.join(", ")
+            ))
+        }
+    }
+
+    /// whether classic protection or a ruleset governs a branch: classic
+    /// protection says it is protected, or the branch has at least one rule.
+    fn protected(&self, branch: &Entity) -> std::result::Result<bool, Outcome> {
+        let rules = self.branch_reading(branch, aspect::BRANCH_RULES);
+        let protection = self.branch_reading(branch, aspect::BRANCH_PROTECTION);
+        let governed = rules.as_ref().is_ok_and(|(rules, _)| {
+            rules["rules"]
+                .as_array()
+                .is_some_and(|rules| !rules.is_empty())
+        });
+        let classic = protection
+            .as_ref()
+            .is_ok_and(|(protection, _)| protection["protected"] == Value::Bool(true));
+        if governed || classic {
+            return Ok(true);
+        }
+        rules?;
+        protection?;
+        Ok(false)
     }
 
     /// one step for one item: on the item itself, or on each item that closes
