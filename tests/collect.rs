@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use divinate::facts::summary;
-use divinate::model::aspect::{BRANCH_PROTECTION, REPOSITORIES, REPOSITORY, REQUIRED_CHECKS};
+use divinate::model::aspect::{
+    BRANCH_PROTECTION, BYPASS_LIST, REPOSITORIES, REPOSITORY, REQUIRED_CHECKS,
+};
 use divinate::{ledger, record, verify};
 
 mod common;
@@ -181,6 +183,48 @@ fn a_denied_reading_is_a_gap_and_a_rate_limit_stops_the_rest() {
     // nothing about either branch could be read; the listing still was.
     assert_eq!(collection.gaps(), 10);
     assert_eq!(reason("github:example/tools", REPOSITORY), None);
+}
+
+#[test]
+fn each_repository_reads_an_organisation_ruleset_for_itself() {
+    let mut responses = organisation();
+    let rules = r#"[{"type":"deletion","ruleset_source_type":"Organization","ruleset_source":"example","ruleset_id":7}]"#;
+    for repository in ["service", "tools"] {
+        let path = format!("/repos/example/{repository}/rules/branches/main?per_page=100");
+        respond(&mut responses, &path, 200, rules);
+    }
+    let ruleset = |actors: &str| {
+        format!(
+            r#"{{"id":7,"name":"org","target":"branch","source_type":"Organization","source":"example","enforcement":"active",{actors}"current_user_can_bypass":"never"}}"#
+        )
+    };
+    let admins = r#""bypass_actors":[{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"always"}],"#;
+    respond(
+        &mut responses,
+        "/repos/example/service/rulesets/7",
+        200,
+        &ruleset(admins),
+    );
+    respond(
+        &mut responses,
+        "/repos/example/tools/rulesets/7",
+        200,
+        &ruleset(""),
+    );
+    let (collection, transcripts) = collect(&responses, "2026-03-02T09:00:00Z");
+    let read = transcripts
+        .iter()
+        .filter(|transcript| transcript.contents.resource == "github/ruleset/v1")
+        .map(|transcript| transcript.contents.subject.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(read, ["github:example/service", "github:example/tools"]);
+    let bypass = |name: &str| summary(collection.statement_about(name, BYPASS_LIST).unwrap());
+    assert!(bypass("github:example/service@main")
+        .ends_with("organisation admins (organisation ruleset 7)"));
+    assert_eq!(
+        bypass("github:example/tools@main"),
+        "gap: organisation ruleset 7: github shows it only to a credential that may edit the ruleset"
+    );
 }
 
 #[test]

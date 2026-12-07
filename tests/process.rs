@@ -1574,6 +1574,51 @@ fn who_may_bypass_a_ruleset_is_read_once_and_decides_both_settings() {
     );
 }
 
+#[test]
+fn rulesets_alone_decide_both_settings_and_an_unknown_actor_is_not_harmless() {
+    let mut responses = repository(3);
+    let protected = format!("{API}/branches/main/protection");
+    let first = format!("{API}/rulesets/25620041");
+    responses.insert(
+        format!("{API}/rules/branches/main?per_page=100"),
+        (200, RULESETS.to_owned()),
+    );
+    responses.insert(first.clone(), ruleset(25_620_041, Some("[]")));
+    responses.insert(
+        format!("{API}/rulesets/26609762"),
+        ruleset(26_609_762, Some("[]")),
+    );
+    let main = |responses: &BTreeMap<String, (u16, String)>| {
+        checked_with(BYPASS, &collect(responses).0).branches[0]
+            .outcomes
+            .clone()
+    };
+    // without classic protection, the rulesets alone bind everyone.
+    assert_eq!(main(&responses), [Outcome::Kept, Outcome::Kept]);
+    let mut silent: serde_json::Value =
+        serde_json::from_str(&protection(true, true, false).1).unwrap();
+    silent.as_object_mut().unwrap().remove("enforce_admins");
+    responses.insert(protected.clone(), (200, silent.to_string()));
+    let unsaid =
+        Outcome::CannotTell("branch protection did not say whether it applies to admins".into());
+    assert_eq!(main(&responses), [unsaid.clone(), unsaid]);
+    let admins = r#"[{"actor_id":null,"actor_type":"OrganizationAdmin","bypass_mode":"always"}]"#;
+    responses.insert(first.clone(), ruleset(25_620_041, Some(admins)));
+    assert_eq!(
+        main(&responses)[0],
+        Outcome::Broken("ruleset 25620041 lets organisation admins bypass it".into())
+    );
+    responses.insert(protected, protection(true, true, false));
+    let unknown = r#"[{"actor_id":1,"actor_type":"NewActorType","bypass_mode":"always"}]"#;
+    responses.insert(first, ruleset(25_620_041, Some(unknown)));
+    assert_eq!(
+        main(&responses)[0],
+        Outcome::CannotTell(
+            "ruleset 25620041 lets NewActorType 1 bypass it, and divinate does not know that kind of actor".into()
+        )
+    );
+}
+
 /// a source pack whose record has one branch and nothing about it.
 struct Branch;
 
