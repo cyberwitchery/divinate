@@ -39,7 +39,8 @@ no verdicts.
 - `collect` trusts the certificates in the file `SSL_CERT_FILE` names instead
   of the bundled ones, so it works behind a proxy that re-signs tls
 - a branch rule can ask for a setting with `setting`: `stale approvals
-  dismissed`, `admins included`, or `force pushes blocked`
+  dismissed`, `admins included`, `force pushes blocked`, or `nobody may
+  bypass`
 - on github, read the attestations of each file attached to a release, and
   let a step ask for one with `attestation: provenance`. their signatures are
   not checked
