@@ -73,6 +73,15 @@ pub(crate) struct Release {
     pub assets: Vec<Value>,
 }
 
+/// the commit a release was made from, as its source told it.
+pub(crate) struct Commit<'a> {
+    /// its tag, its commit, and whether each branch read holds the commit;
+    /// or why the commit is not known.
+    pub commit: std::result::Result<Value, String>,
+    /// the readings that said so.
+    pub from: Vec<&'a Transcript>,
+}
+
 /// the branch a change goes into.
 pub(crate) struct Target {
     /// the branch name, or null when it was not read.
@@ -436,6 +445,38 @@ impl<'a> Work<'a> {
             from,
         );
         statement.note = note;
+        self.derived.statements.push(statement);
+        Ok(())
+    }
+
+    /// record the commit a release was made from and, for each branch read,
+    /// whether its history holds that commit, or why the commit is not known.
+    pub fn commit(&mut self, release: &str, commit: Commit) -> Result<()> {
+        let reading = match commit.commit {
+            Ok(value) => Reading::recorded(value)?,
+            Err(reason) => Reading::gap(reason),
+        };
+        let mut statement = build::state(
+            &self.host.uid(kind::RELEASE, release),
+            aspect::COMMIT,
+            reading,
+            &commit.from,
+        );
+        let unknown = statement
+            .reading
+            .value()
+            .and_then(|value| value["branches"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|branch| branch["gap"].is_string())
+            .filter_map(|branch| branch["name"].as_str())
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            statement.note = Some(format!(
+                "whether {} holds the commit could not be read",
+                unknown.join(", ")
+            ));
+        }
         self.derived.statements.push(statement);
         Ok(())
     }

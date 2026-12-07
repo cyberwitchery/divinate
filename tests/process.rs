@@ -244,6 +244,7 @@ fn updated_and_scanned(responses: &mut BTreeMap<String, (u16, String)>) {
             ),
         ),
     );
+    tagged(responses, "v1.2.0");
     let update = |id: u64, kind: &str, at: &str| {
         format!(
             r#"{{"id":{id},"ref":"refs/heads/main","timestamp":"{at}","activity_type":"{kind}","actor":{}}}"#,
@@ -299,6 +300,28 @@ fn updated_and_scanned(responses: &mut BTreeMap<String, (u16, String)>) {
             r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
         ),
     );
+}
+
+/// the commit the release tagged `tag` was made from: main holds it, release does not.
+const RELEASED: &str = "76075fa4d8d975ddbab7234feb00a9a751e07f29";
+
+/// a lightweight tag pointing at `RELEASED`, and how main and release compare with it.
+fn tagged(responses: &mut BTreeMap<String, (u16, String)>, tag: &str) {
+    responses.insert(
+        format!("{API}/git/ref/tags/{tag}"),
+        (
+            200,
+            format!(
+                r#"{{"ref":"refs/tags/{tag}","object":{{"sha":"{RELEASED}","type":"commit"}}}}"#
+            ),
+        ),
+    );
+    for (branch, status) in [("main", "behind"), ("release", "diverged")] {
+        responses.insert(
+            format!("{API}/compare/{branch}...{RELEASED}?per_page=100"),
+            (200, format!(r#"{{"status":"{status}","commits":[]}}"#)),
+        );
+    }
 }
 
 fn collect(
@@ -1046,6 +1069,7 @@ fn attested() -> BTreeMap<String, (u16, String)> {
             ),
         ),
     );
+    tagged(&mut responses, "v0.6.1");
     let fixture = |name: &str| {
         fs::read_to_string(format!(
             "{}/tests/attestations/unsafe-budget-v0.6.1-{name}.json",
@@ -1168,6 +1192,253 @@ fn a_404_after_a_page_is_a_gap_not_none() {
     );
 }
 
+/// releases whose tags reach a commit in every way github allows, or fail to.
+fn released() -> BTreeMap<String, (u16, String)> {
+    let mut responses = repository(3);
+    let release = |id: u64, tag: &str, draft: bool| {
+        format!(
+            r#"{{"id":{id},"tag_name":"{tag}","name":"{tag}","draft":{draft},"prerelease":false,"published_at":"2026-03-20T10:00:00Z","author":{},"assets":[]}}"#,
+            user(2)
+        )
+    };
+    let listing = [
+        release(1, "v1", false),
+        release(2, "v2", false),
+        release(3, "v3", false),
+        release(4, "v4", false),
+        release(5, "v5", false),
+        release(6, "v6", false),
+        release(7, "v7", true),
+        release(8, "v8", false),
+        release(9, "v9", false),
+        release(10, "v10", false),
+    ];
+    responses.insert(
+        format!("{API}/releases?per_page=100"),
+        (200, format!("[{}]", listing.join(","))),
+    );
+    let object = |kind: &str, sha: &str| {
+        (
+            200,
+            format!(r#"{{"sha":"x","object":{{"sha":"{sha}","type":"{kind}"}}}}"#),
+        )
+    };
+    let tag = |n: u32| n.to_string().repeat(40);
+    let (other, third, elsewhere) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+    let denied = (
+        403,
+        r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+    );
+    for (url, answer) in [
+        ("git/ref/tags/v1".to_owned(), object("commit", RELEASED)),
+        ("git/ref/tags/v2".to_owned(), object("tag", &tag(1))),
+        (format!("git/tags/{}", tag(1)), object("tag", &tag(2))),
+        (format!("git/tags/{}", tag(2)), object("commit", &other)),
+        (
+            "git/ref/tags/v3".to_owned(),
+            (404, r#"{"message":"Not Found"}"#.to_owned()),
+        ),
+        ("git/ref/tags/v4".to_owned(), denied.clone()),
+        ("git/ref/tags/v5".to_owned(), object("tree", &other)),
+        ("git/ref/tags/v6".to_owned(), object("tag", &tag(3))),
+        (format!("git/tags/{}", tag(3)), object("tag", &tag(4))),
+        (format!("git/tags/{}", tag(4)), object("tag", &tag(5))),
+        (format!("git/tags/{}", tag(5)), object("tag", &tag(6))),
+        (format!("git/tags/{}", tag(6)), object("tag", &tag(7))),
+        ("git/ref/tags/v8".to_owned(), object("commit", &third)),
+        ("git/ref/tags/v9".to_owned(), object("commit", RELEASED)),
+        ("git/ref/tags/v10".to_owned(), object("commit", &elsewhere)),
+        (
+            format!("compare/main...{elsewhere}?per_page=100"),
+            (200, r#"{"status":"diverged"}"#.to_owned()),
+        ),
+        (
+            format!("compare/release...{elsewhere}?per_page=100"),
+            (200, r#"{"status":"ahead"}"#.to_owned()),
+        ),
+        (
+            format!("compare/main...{other}?per_page=100"),
+            (502, r#"{"message":"Server Error"}"#.to_owned()),
+        ),
+        (
+            format!("compare/release...{other}?per_page=100"),
+            (200, r#"{"status":"identical"}"#.to_owned()),
+        ),
+        (format!("compare/main...{third}?per_page=100"), denied),
+        (
+            format!("compare/release...{third}?per_page=100"),
+            (200, r#"{"status":"ahead"}"#.to_owned()),
+        ),
+    ] {
+        responses.insert(format!("{API}/{url}"), answer);
+    }
+    responses.insert(
+        format!("{API}/branches/release/protection"),
+        protection(true, true, false),
+    );
+    responses
+}
+
+/// the outcome of asking for a release commit on a protected branch, by tag.
+fn made_from(collection: &Collection) -> BTreeMap<String, Outcome> {
+    let step = "process: releases\nitems:\n  kind: release\nsteps:\n  - name: from a protected branch\n    commit: on a protected branch\n";
+    checked_with(step, collection)
+        .rows
+        .into_iter()
+        .map(|row| {
+            let tag = row.item.rsplit(' ').next().unwrap().to_owned();
+            (tag, row.outcomes[0].clone())
+        })
+        .collect()
+}
+
+#[test]
+fn the_commit_of_each_release_is_read_with_the_branches_that_hold_it() {
+    let (collection, transcripts) = collect(&released());
+    let commit = |tag: &str| {
+        collection
+            .statement_about(&format!("github:example/service release {tag}"), "commit")
+            .unwrap()
+    };
+    let other = "a".repeat(40);
+    let branches = |tag: &str| {
+        commit(tag).reading.value().unwrap()["branches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|branch| {
+                let mut branch = branch.clone();
+                branch.as_object_mut().unwrap().remove("branch");
+                branch
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(commit("v1").reading.value().unwrap()["commit"], RELEASED);
+    assert_eq!(
+        branches("v1"),
+        [
+            serde_json::json!({ "name": "main", "contains": true }),
+            serde_json::json!({ "name": "release", "contains": false }),
+        ]
+    );
+    assert_eq!(commit("v2").reading.value().unwrap()["commit"], other);
+    assert_eq!(
+        branches("v2"),
+        [
+            serde_json::json!({ "name": "main", "gap": "failed: HTTP 502: Server Error" }),
+            serde_json::json!({ "name": "release", "contains": true }),
+        ]
+    );
+    assert_eq!(
+        commit("v2").note.as_deref(),
+        Some("whether main holds the commit could not be read")
+    );
+    assert_eq!(commit("v2").transcripts.len(), 6);
+    for (tag, gap) in [
+        (
+            "v3",
+            "not found, or not visible to this credential: HTTP 404: Not Found",
+        ),
+        (
+            "v4",
+            "permission denied: HTTP 403: Resource not accessible by integration",
+        ),
+        ("v5", "the tag points to a tree, not a commit"),
+        ("v6", "the tag points through more than 4 annotated tags"),
+    ] {
+        assert_eq!(commit(tag).reading.gap_reason(), Some(gap), "{tag}");
+    }
+    assert!(collection
+        .statement_about("github:example/service release v7", "commit")
+        .is_none());
+    let compared = transcripts
+        .iter()
+        .filter(|transcript| transcript.contents.resource == "github/comparison/v1")
+        .count();
+    assert_eq!(compared, 8);
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+
+    let found = made_from(&collection);
+    let held = format!("no branch read that holds commit {RELEASED} is protected");
+    assert_eq!(found["v1"], Outcome::Broken(held.clone()));
+    assert_eq!(found["v9"], Outcome::Broken(held));
+    assert_eq!(found["v2"], Outcome::Kept);
+    assert_eq!(
+        found["v3"],
+        Outcome::CannotTell("its commit could not be read (not found, or not visible to this credential: HTTP 404: Not Found)".into())
+    );
+    assert_eq!(
+        found["v8"],
+        Outcome::CannotTell(format!("no protected branch read is known to hold commit {}, and main (whether it holds the commit could not be read: permission denied: HTTP 403: Resource not accessible by integration) could not be told", "b".repeat(40)))
+    );
+    assert_eq!(
+        found["v10"],
+        Outcome::CannotTell(format!(
+            "no branch read holds commit {}, and it may be on a branch the collection did not read",
+            "c".repeat(40)
+        ))
+    );
+    assert!(!found.contains_key("v7"));
+}
+
+#[test]
+fn a_branch_with_rules_is_protected_and_one_whose_protection_is_unread_cannot_tell() {
+    let mut responses = released();
+    let denied = (
+        403,
+        r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+    );
+    responses.insert(format!("{API}/branches/main/protection"), denied);
+    let (collection, _) = collect(&responses);
+    assert_eq!(
+        made_from(&collection)["v1"],
+        Outcome::CannotTell(format!("no protected branch read is known to hold commit {RELEASED}, and main (its branch protection could not be read (permission denied: HTTP 403: Resource not accessible by integration)) could not be told"))
+    );
+
+    responses.insert(
+        format!("{API}/rules/branches/main?per_page=100"),
+        (200, RULESETS.to_owned()),
+    );
+    responses.insert(
+        format!("{API}/rulesets/25620041"),
+        ruleset(25_620_041, None),
+    );
+    responses.insert(
+        format!("{API}/rulesets/26609762"),
+        ruleset(26_609_762, None),
+    );
+    let (collection, _) = collect(&responses);
+    assert_eq!(made_from(&collection)["v1"], Outcome::Kept);
+}
+
+#[test]
+fn a_release_commit_is_asked_for_in_words() {
+    let refused = |text: &str, why: &str| {
+        let error = definition(text).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    let releases = "process: p\nitems:\n  kind: release\nsteps:\n  - name: s\n";
+    refused(
+        &format!("{releases}    commit: on main\n"),
+        "`commit` is one of `on a protected branch`, not \"on main\"",
+    );
+    refused(
+        &format!("{releases}    commit: on a protected branch\n    asset: '*'\n"),
+        "exactly one of",
+    );
+    refused(
+        &format!("{releases}    commit: on a protected branch\n    within: 7d\n"),
+        "stand alone",
+    );
+    let process = definition(&format!("{releases}    commit: on a protected branch\n")).unwrap();
+    assert_eq!(
+        process.steps[0].commit,
+        Some(process::Commit::OnProtectedBranch)
+    );
+}
+
 #[test]
 fn an_attestation_is_asked_for_in_words() {
     let refused = |text: &str, why: &str| {
@@ -1242,6 +1513,7 @@ fn only_a_provenance_attestation_keeps_the_step() {
         format!("{API}/releases?per_page=100"),
         (200, format!("[{}]", listing.join(","))),
     );
+    tagged(&mut responses, "v92");
     for (_, n, body) in files {
         responses.insert(
             format!("{API}/attestations/{}?per_page=100", digest(n)),
