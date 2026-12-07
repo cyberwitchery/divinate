@@ -1211,6 +1211,7 @@ fn released() -> BTreeMap<String, (u16, String)> {
         release(7, "v7", true),
         release(8, "v8", false),
         release(9, "v9", false),
+        release(10, "v10", false),
     ];
     responses.insert(
         format!("{API}/releases?per_page=100"),
@@ -1223,7 +1224,7 @@ fn released() -> BTreeMap<String, (u16, String)> {
         )
     };
     let tag = |n: u32| n.to_string().repeat(40);
-    let (other, third) = ("a".repeat(40), "b".repeat(40));
+    let (other, third, elsewhere) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
     let denied = (
         403,
         r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
@@ -1246,6 +1247,15 @@ fn released() -> BTreeMap<String, (u16, String)> {
         (format!("git/tags/{}", tag(6)), object("tag", &tag(7))),
         ("git/ref/tags/v8".to_owned(), object("commit", &third)),
         ("git/ref/tags/v9".to_owned(), object("commit", RELEASED)),
+        ("git/ref/tags/v10".to_owned(), object("commit", &elsewhere)),
+        (
+            format!("compare/main...{elsewhere}?per_page=100"),
+            (200, r#"{"status":"diverged"}"#.to_owned()),
+        ),
+        (
+            format!("compare/release...{elsewhere}?per_page=100"),
+            (200, r#"{"status":"ahead"}"#.to_owned()),
+        ),
         (
             format!("compare/main...{other}?per_page=100"),
             (502, r#"{"message":"Server Error"}"#.to_owned()),
@@ -1345,13 +1355,13 @@ fn the_commit_of_each_release_is_read_with_the_branches_that_hold_it() {
         .iter()
         .filter(|transcript| transcript.contents.resource == "github/comparison/v1")
         .count();
-    assert_eq!(compared, 6);
+    assert_eq!(compared, 8);
     let state = tempfile::tempdir().unwrap();
     record::store(state.path(), &collection, &transcripts).unwrap();
     assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
 
     let found = made_from(&collection);
-    let held = format!("no protected branch read holds commit {RELEASED}");
+    let held = format!("no branch read that holds commit {RELEASED} is protected");
     assert_eq!(found["v1"], Outcome::Broken(held.clone()));
     assert_eq!(found["v9"], Outcome::Broken(held));
     assert_eq!(found["v2"], Outcome::Kept);
@@ -1362,6 +1372,13 @@ fn the_commit_of_each_release_is_read_with_the_branches_that_hold_it() {
     assert_eq!(
         found["v8"],
         Outcome::CannotTell(format!("no protected branch read is known to hold commit {}, and main (whether it holds the commit could not be read: permission denied: HTTP 403: Resource not accessible by integration) could not be told", "b".repeat(40)))
+    );
+    assert_eq!(
+        found["v10"],
+        Outcome::CannotTell(format!(
+            "no branch read holds commit {}, and it may be on a branch the collection did not read",
+            "c".repeat(40)
+        ))
     );
     assert!(!found.contains_key("v7"));
 }

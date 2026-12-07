@@ -247,12 +247,13 @@ steps:
 
 the branches read are the default branch and the branches the changes of the
 period go into. the step is kept when one of them is protected and holds the
-commit. it is broken when every branch read was compared with the commit and
-none of those that hold it is protected. it is `cannot tell` when the commit
-couldn’t be read, when no protected branch is known to hold it and a
-comparison or a branch’s protection couldn’t be read, when the platform
-doesn’t read the commit, or when the collection was made by a version of
-divinate that didn’t. whether a branch holds the commit is as of the
+commit. it is broken when a branch read holds the commit, every branch read
+was compared with it, and none of those that hold it is protected. it is
+`cannot tell` when no branch read holds the commit, since it may be on a
+branch the collection didn’t read; when the commit couldn’t be read; when no
+protected branch is known to hold it and a comparison or a branch’s
+protection couldn’t be read; when the platform doesn’t read the commit; or
+when the collection was made by a version of divinate that didn’t. whether a branch holds the commit is as of the
 collection: a branch that is later reset no longer holds it, and one the
 commit is merged into later does.
 

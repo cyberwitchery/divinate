@@ -770,18 +770,20 @@ impl<'a> Index<'a> {
             return Outcome::CannotTell(format!("its commit could not be read ({reason})"));
         };
         let sha = value["commit"].as_str().unwrap_or_default();
-        let mut unknown = Vec::new();
+        let (mut held, mut unknown) = (false, Vec::new());
         for branch in value["branches"].as_array().into_iter().flatten() {
             let name = branch["name"].as_str().unwrap_or_default();
             let protected = match branch["contains"].as_bool() {
                 Some(false) => continue,
-                Some(true) => self
-                    .derived
-                    .entity(branch["branch"].as_str().unwrap_or_default())
-                    .map_or_else(
-                        || Err(Outcome::CannotTell("it was not read".into())),
-                        |branch| self.protected(branch),
-                    ),
+                Some(true) => {
+                    held = true;
+                    self.derived
+                        .entity(branch["branch"].as_str().unwrap_or_default())
+                        .map_or_else(
+                            || Err(Outcome::CannotTell("it was not read".into())),
+                            |branch| self.protected(branch),
+                        )
+                }
                 None => Err(Outcome::CannotTell(format!(
                     "whether it holds the commit could not be read: {}",
                     branch["gap"].as_str().unwrap_or_default()
@@ -794,12 +796,18 @@ impl<'a> Index<'a> {
                 Err(other) => unknown.push(format!("{name} ({})", other.label())),
             }
         }
-        if unknown.is_empty() {
-            Outcome::Broken(format!("no protected branch read holds commit {sha}"))
-        } else {
+        if !unknown.is_empty() {
             Outcome::CannotTell(format!(
                 "no protected branch read is known to hold commit {sha}, and {} could not be told",
                 unknown.join(", ")
+            ))
+        } else if held {
+            Outcome::Broken(format!(
+                "no branch read that holds commit {sha} is protected"
+            ))
+        } else {
+            Outcome::CannotTell(format!(
+                "no branch read holds commit {sha}, and it may be on a branch the collection did not read"
             ))
         }
     }
