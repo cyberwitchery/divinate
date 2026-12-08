@@ -47,5 +47,8 @@ no verdicts.
 - on github, read the commit each release was made from and which of the
   branches read hold it, and let a step ask for it with `commit: on a
   protected branch`
+- on github, read the workflow run that built each file attached to a
+  release, as its provenance attestation names it, and let a step ask whether
+  those runs succeeded with `build: succeeded`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

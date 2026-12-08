@@ -41,6 +41,8 @@ pub const FILES: &str = "github/pull-request-files/v1";
 pub const RELEASES: &str = "github/releases/v1";
 /// the attestations github keeps for one attached file, by its checksum.
 pub const ATTESTATIONS: &str = "github/attestations/v1";
+/// one workflow run, or one attempt of it, that a provenance attestation names.
+pub const WORKFLOW_RUN: &str = "github/workflow-run/v1";
 /// the git reference of the tag one release was made from.
 pub const TAG: &str = "github/tag/v1";
 /// one annotated tag, which names the object its tag points to.
@@ -294,8 +296,8 @@ fn one_repository(
 }
 
 /// the releases of a repository, the attestations of each file attached to
-/// one published in the period, and the commit each one's tag points to with
-/// whether each branch read holds it.
+/// one published in the period, the commit each one's tag points to with
+/// whether each branch read holds it, and the runs that built the files.
 fn releases(
     reader: &mut Reader,
     subject: &str,
@@ -312,13 +314,16 @@ fn releases(
     let digests = super::releases::digests(&listing);
     let tags = super::releases::tags(&listing);
     transcripts.push(listing);
+    let mut runs = BTreeSet::new();
     for digest in digests {
-        transcripts.push(reader.read(
+        let reading = reader.read(
             ATTESTATIONS,
             subject,
             &[("digest", digest.as_str())],
             format!("{base}/attestations/{digest}?per_page=100"),
-        )?);
+        )?;
+        runs.extend(super::releases::runs(&reading));
+        transcripts.push(reading);
     }
     let branches = transcripts
         .iter()
@@ -367,6 +372,19 @@ fn releases(
                 ),
             )?);
         }
+    }
+    for run in runs {
+        let parameters = run.parameters();
+        let parameters = parameters
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect::<Vec<_>>();
+        transcripts.push(reader.read(
+            WORKFLOW_RUN,
+            subject,
+            &parameters,
+            format!("{ORIGIN}{}", run.path()),
+        )?);
     }
     Ok(())
 }

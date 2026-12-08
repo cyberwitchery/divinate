@@ -74,7 +74,7 @@ listed in [reading the record](record.md): `comment`, `closed`, `approval`,
 
 a step can have `within` or `before`, but not both.
 
-four kinds of step ask for something other than an event, and are written
+five kinds of step ask for something other than an event, and are written
 without `event`:
 
 | key | meaning |
@@ -83,6 +83,7 @@ without `event`:
 | `asset` | the release has an attached file whose name matches one of these patterns |
 | `attestation` | the release has an attached file with an attestation of this kind. with `asset`, only the files that match count |
 | `commit` | the commit the release was made from is where these words say |
+| `build` | the runs that built the release’s attached files ended as these words say. with `asset`, only the files that match count |
 
 a few of these are easier to understand in an example. this one is about pull
 requests: each one merged into a default branch needs as many approvals as the
@@ -256,6 +257,45 @@ protection couldn’t be read; when the platform doesn’t read the commit; or
 when the collection was made by a version of divinate that didn’t. whether a branch holds the commit is as of the
 collection: a branch that is later reset no longer holds it, and one the
 commit is merged into later does.
+
+a step can ask how the runs that built a release’s attached files ended. this
+rule wants every tarball of a release built by a run that succeeded:
+
+```yaml
+process: releases
+items:
+  kind: release
+steps:
+  - name: built by a run that succeeded
+    asset: '*.tar.gz'
+    build: succeeded
+```
+
+`build` names the ending in words:
+
+| build | github | gitlab | azure devops |
+|---|---|---|---|
+| `succeeded` | every workflow run that the provenance attestations of a counted file name concluded `success` | not read | not read |
+
+the files counted are those that match `asset`, or every attached file
+without it. every counted file must show a run that succeeded, unlike
+`attestation`, where one is enough. the step is broken when a counted file’s
+provenance names a run that concluded anything else, such as `failure`,
+`cancelled`, or `timed_out`, even when other files are not known; and when no
+attached file matches. it is kept when every counted file’s provenance names
+at least one run, and every run named was read and concluded `success`. it is
+`cannot tell` otherwise: when a counted file has no provenance attestation,
+when its provenance names no run or one that is not a github actions run,
+when the run couldn’t be read, when the run hadn’t finished when it was read
+(say it was `in_progress`), when the platform doesn’t read builds, or when the
+collection was made by a version of divinate that didn’t.
+
+so a release with an attested binary and an unattested checksums file or sbom
+is `cannot tell` unless `asset` narrows the step to the binary. the step
+judges the run as a whole, at the attempt the provenance names, not the job
+inside it that built the file: a run whose build job succeeded but that a
+later job failed or cancelled is broken. like `attestation`, it relies on
+what the provenance claims; its signature isn’t checked.
 
 a release also has one event, `published`, so `event: published` with `by:
 [alice, bob]` checks that only certain people cut releases.

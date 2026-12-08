@@ -1,11 +1,12 @@
 //! releases: what a repository gave out, what was attached to it, what the
-//! attestations of each attached file say, and the commit it was made from.
+//! attestations of each attached file say, the run that built each file, and
+//! the commit it was made from.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::capture::{ANNOTATED_TAG, ATTESTATIONS, COMPARISON, RELEASES, TAG};
+use super::capture::{ANNOTATED_TAG, ATTESTATIONS, COMPARISON, RELEASES, TAG, WORKFLOW_RUN};
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
@@ -14,6 +15,7 @@ use crate::source::work::Commit;
 use crate::source::work::{Release, Work};
 use crate::transcript::{Termination, Transcript};
 
+const SLSA_PROVENANCE: &str = "https://slsa.dev/provenance/";
 const SLSA_PROVENANCE_V1: &str = "https://slsa.dev/provenance/v1";
 /// how many annotated tags are followed from a release's tag to its commit.
 pub(super) const DEREFERENCES: usize = 4;
@@ -24,6 +26,99 @@ pub(super) enum Target {
     Commit(String),
     Tag(String),
     Other(String),
+}
+
+/// a workflow run on github, or one attempt of it, as a provenance names it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Run {
+    /// `{owner}/{repository}`.
+    repository: String,
+    id: u64,
+    attempt: Option<u64>,
+}
+
+impl Run {
+    /// the run an invocation id names, when it is
+    /// `https://github.com/{owner}/{repository}/actions/runs/{id}`, with or
+    /// without `/attempts/{attempt}`.
+    pub(super) fn parse(invocation: &str) -> Option<Self> {
+        let path = invocation.strip_prefix("https://github.com/")?;
+        let (owner, repository, id, attempt) = match path.split('/').collect::<Vec<_>>().as_slice()
+        {
+            [owner, repository, "actions", "runs", id] => (*owner, *repository, *id, None),
+            [owner, repository, "actions", "runs", id, "attempts", attempt] => {
+                (*owner, *repository, *id, Some(*attempt))
+            }
+            _ => return None,
+        };
+        if !login(owner) || !repository_name(repository) {
+            return None;
+        }
+        Some(Self {
+            repository: format!("{owner}/{repository}"),
+            id: number(id)?,
+            attempt: match attempt {
+                Some(attempt) => Some(number(attempt)?),
+                None => None,
+            },
+        })
+    }
+
+    /// the path of its reading under the api's origin.
+    pub(super) fn path(&self) -> String {
+        let run = format!("/repos/{}/actions/runs/{}", self.repository, self.id);
+        match self.attempt {
+            Some(attempt) => format!("{run}/attempts/{attempt}"),
+            None => run,
+        }
+    }
+
+    /// the parameters its reading is kept under.
+    pub(super) fn parameters(&self) -> Vec<(&'static str, String)> {
+        let mut parameters = vec![
+            ("repository", self.repository.clone()),
+            ("run", self.id.to_string()),
+        ];
+        parameters.extend(self.attempt.map(|attempt| ("attempt", attempt.to_string())));
+        parameters
+    }
+
+    fn read_by(&self, reading: &Transcript) -> bool {
+        let parameters = self.parameters();
+        reading.contents.parameters.len() == parameters.len()
+            && parameters
+                .iter()
+                .all(|(name, value)| reading.parameter(name) == Some(value))
+    }
+}
+
+/// whether a name is a github account's: letters, digits, and hyphens, not
+/// starting with a hyphen.
+fn login(name: &str) -> bool {
+    (1..=39).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// whether a name is a github repository's: letters, digits, `.`, `-`, and
+/// `_`, other than `.` and `..`.
+fn repository_name(name: &str) -> bool {
+    (1..=100).contains(&name.len())
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+/// a positive decimal number without leading zeros.
+fn number(text: &str) -> Option<u64> {
+    if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// the releases of a listing published in its period. a draft is not
@@ -63,6 +158,16 @@ pub(super) fn digests(listing: &Transcript) -> BTreeSet<String> {
         .collect()
 }
 
+/// the runs the provenance attestations of one reading name, each once.
+pub(super) fn runs(reading: &Transcript) -> BTreeSet<Run> {
+    provenances(reading)
+        .unwrap_or_default()
+        .iter()
+        .flatten()
+        .filter_map(|invocation| Run::parse(invocation))
+        .collect()
+}
+
 /// the tags of the releases of the period, each once.
 pub(super) fn tags(listing: &Transcript) -> BTreeSet<String> {
     published(listing)
@@ -98,8 +203,8 @@ fn object_id(sha: &str) -> bool {
 }
 
 /// derive the releases of one repository published in the period, what the
-/// attestations of their attached files say, and the commit each was made
-/// from with whether each branch read holds it.
+/// attestations of their attached files say, the run that built each file,
+/// and the commit each was made from with whether each branch read holds it.
 pub(super) fn derive(
     repository: &Entity,
     branches: &[Entity],
@@ -157,6 +262,9 @@ pub(super) fn derive(
         });
         from.insert(0, listing);
         work.attestations(&id, &files, note, &from)?;
+        let (files, mut from) = built(attached, transcripts);
+        from.insert(0, listing);
+        work.build(&id, &files, &from)?;
         let mut commit = made_from(tag, repository, branches, transcripts);
         commit.from.insert(0, listing);
         work.commit(&id, commit)?;
@@ -283,9 +391,111 @@ fn attested<'a>(
     (files, read)
 }
 
-/// what the attestations of one reading say. github answers 404 when it keeps
-/// none for the file. a 404 after a page was read is a gap.
+/// per attached file, the runs its provenance attestations name and how each
+/// ended, or why that is not known, with the readings that said so.
+fn built<'a>(assets: &[Value], transcripts: &'a [Transcript]) -> (Vec<Value>, Vec<&'a Transcript>) {
+    let mut files = Vec::new();
+    let mut read = Vec::new();
+    for asset in assets {
+        let mut file = json!({ "name": asset["name"], "digest": asset["digest"] });
+        match runs_of(asset, transcripts, &mut read) {
+            Ok(runs) => file["runs"] = Value::Array(runs),
+            Err(reason) => file["gap"] = Value::String(reason),
+        }
+        files.push(file);
+    }
+    (files, read)
+}
+
+fn cite<'a>(read: &mut Vec<&'a Transcript>, reading: &'a Transcript) {
+    if !read.iter().any(|known| known.id == reading.id) {
+        read.push(reading);
+    }
+}
+
+/// the runs the provenance attestations of one attached file name, each once.
+fn runs_of<'a>(
+    asset: &Value,
+    transcripts: &'a [Transcript],
+    read: &mut Vec<&'a Transcript>,
+) -> std::result::Result<Vec<Value>, String> {
+    let digest = checksum(asset).ok_or(
+        "its attestations could not be read: github gave no sha-256 checksum to look them up by",
+    )?;
+    let reading = all(transcripts, ATTESTATIONS)
+        .find(|reading| reading.parameter("digest") == Some(digest))
+        .ok_or("its attestations were not read")?;
+    cite(read, reading);
+    let invocations = provenances(reading)
+        .map_err(|reason| format!("its attestations could not be read: {reason}"))?;
+    if invocations.is_empty() {
+        return Err("it has no provenance attestation".into());
+    }
+    let mut runs = Vec::new();
+    for invocation in invocations {
+        let run = match invocation.as_deref().map(|text| (text, Run::parse(text))) {
+            None => json!({ "gap": "its provenance names no run" }),
+            Some((text, None)) => json!({
+                "invocation": text,
+                "gap": "its provenance names a run that is not a github actions run divinate reads",
+            }),
+            Some((_, Some(run))) => ran(&run, transcripts, read),
+        };
+        if !runs.contains(&run) {
+            runs.push(run);
+        }
+    }
+    Ok(runs)
+}
+
+/// how one run ended, as its reading says, or why that is not known.
+fn ran<'a>(run: &Run, transcripts: &'a [Transcript], read: &mut Vec<&'a Transcript>) -> Value {
+    let mut entry = json!({ "repository": run.repository, "id": run.id, "attempt": run.attempt });
+    let Some(reading) = all(transcripts, WORKFLOW_RUN).find(|reading| run.read_by(reading)) else {
+        entry["gap"] = "the run was not read".into();
+        return entry;
+    };
+    cite(read, reading);
+    if let Some(reason) = reading.contents.termination.gap() {
+        entry["gap"] = reason.into();
+        return entry;
+    }
+    let body = reading
+        .bodies()
+        .next()
+        .and_then(|body| serde_json::from_str::<Value>(body).ok())
+        .unwrap_or_default();
+    if !body["status"].is_string() {
+        entry["gap"] = "github's answer is not a workflow run divinate can read".into();
+        return entry;
+    }
+    for (field, from) in [
+        ("workflow", "path"),
+        ("event", "event"),
+        ("head_sha", "head_sha"),
+        ("status", "status"),
+        ("conclusion", "conclusion"),
+    ] {
+        entry[field] = body[from].clone();
+    }
+    entry
+}
+
+/// what the attestations of one reading say.
 fn attestations(reading: &Transcript) -> std::result::Result<Vec<Value>, String> {
+    in_toto(reading)?
+        .iter()
+        .map(|found| {
+            summary(found).ok_or_else(|| {
+                "an attestation holds no in-toto statement divinate can read".to_owned()
+            })
+        })
+        .collect()
+}
+
+/// the in-toto statements of one reading's attestations. github answers 404
+/// when it keeps none for the file. a 404 after a page was read is a gap.
+fn in_toto(reading: &Transcript) -> std::result::Result<Vec<Value>, String> {
     match &reading.contents.termination {
         Termination::Exhausted => {}
         Termination::NotFound { .. } if reading.bodies().next().is_none() => return Ok(Vec::new()),
@@ -299,7 +509,7 @@ fn attestations(reading: &Transcript) -> std::result::Result<Vec<Value>, String>
             .ok_or("github's answer holds no list of attestations")?;
         for attestation in listed {
             found.push(
-                statement(&attestation["bundle"])
+                carried(&attestation["bundle"])
                     .ok_or("an attestation holds no in-toto statement divinate can read")?,
             );
         }
@@ -307,15 +517,39 @@ fn attestations(reading: &Transcript) -> std::result::Result<Vec<Value>, String>
     Ok(found)
 }
 
-/// what the in-toto statement of a sigstore bundle says. its signature is
-/// not checked.
-fn statement(bundle: &Value) -> Option<Value> {
+/// for each slsa provenance attestation of one reading, the invocation id it
+/// names its run by, if any.
+fn provenances(reading: &Transcript) -> std::result::Result<Vec<Option<String>>, String> {
+    let found = in_toto(reading)?;
+    if found.iter().any(|statement| summary(statement).is_none()) {
+        return Err("an attestation holds no in-toto statement divinate can read".into());
+    }
+    Ok(found
+        .iter()
+        .filter(|statement| {
+            statement["predicateType"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with(SLSA_PROVENANCE))
+        })
+        .map(|statement| {
+            statement["predicate"]["runDetails"]["metadata"]["invocationId"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect())
+}
+
+/// the in-toto statement a sigstore bundle carries. its signature is not checked.
+fn carried(bundle: &Value) -> Option<Value> {
     let envelope = &bundle["dsseEnvelope"];
     if envelope["payloadType"] != "application/vnd.in-toto+json" {
         return None;
     }
-    let payload = base64(envelope["payload"].as_str()?)?;
-    let statement = serde_json::from_slice::<Value>(&payload).ok()?;
+    serde_json::from_slice::<Value>(&base64(envelope["payload"].as_str()?)?).ok()
+}
+
+/// what an in-toto statement says.
+fn summary(statement: &Value) -> Option<Value> {
     let predicate_type = statement["predicateType"].as_str()?;
     let subjects = statement["subject"]
         .as_array()?
@@ -396,6 +630,58 @@ mod tests {
     }
 
     #[test]
+    fn only_a_github_actions_run_is_parsed_from_an_invocation_id() {
+        let run = |repository: &str, id: u64, attempt: Option<u64>| Run {
+            repository: repository.into(),
+            id,
+            attempt,
+        };
+        let parsed = Run::parse(
+            "https://github.com/cyberwitchery/unsafe-budget/actions/runs/47525035223/attempts/1",
+        );
+        assert_eq!(
+            parsed,
+            Some(run("cyberwitchery/unsafe-budget", 47_525_035_223, Some(1)))
+        );
+        assert_eq!(
+            parsed.unwrap().path(),
+            "/repos/cyberwitchery/unsafe-budget/actions/runs/47525035223/attempts/1"
+        );
+        let unattempted = Run::parse("https://github.com/o-1/a.b_c/actions/runs/7").unwrap();
+        assert_eq!(unattempted, run("o-1/a.b_c", 7, None));
+        assert_eq!(unattempted.path(), "/repos/o-1/a.b_c/actions/runs/7");
+        for refused in [
+            "https://ghe.example.com/o/r/actions/runs/1",
+            "http://github.com/o/r/actions/runs/1",
+            "https://github.com.example.com/o/r/actions/runs/1",
+            "https://github.com@example.com/o/r/actions/runs/1",
+            "https://github.com/o/r/actions/runs/1x",
+            "https://github.com/o/r/actions/runs/+1",
+            "https://github.com/o/r/actions/runs/-1",
+            "https://github.com/o/r/actions/runs/01",
+            "https://github.com/o/r/actions/runs/",
+            "https://github.com/o/r/actions/runs/99999999999999999999",
+            "https://github.com/o/r/actions/runs/1/attempts/a",
+            "https://github.com/o/r/actions/runs/1/attempts/0",
+            "https://github.com/o/r/actions/runs/1/attempts/",
+            "https://github.com/o/r/actions/runs/1/jobs/2",
+            "https://github.com/o/r/actions/runs/1/",
+            "https://github.com/o/r/actions/runs/1?x=1",
+            "https://github.com/o/r/actions/runs/1#x",
+            "https://github.com/o/../actions/runs/1",
+            "https://github.com/o/./actions/runs/1",
+            "https://github.com/o/r%2Fx/actions/runs/1",
+            "https://github.com/-o/r/actions/runs/1",
+            "https://github.com//r/actions/runs/1",
+            "https://github.com/o/r/actions/runs/1/attempts/1/x",
+        ] {
+            assert_eq!(Run::parse(refused), None, "{refused}");
+        }
+        let long = format!("https://github.com/{}/r/actions/runs/1", "o".repeat(40));
+        assert_eq!(Run::parse(&long), None);
+    }
+
+    #[test]
     fn base64_decodes_with_and_without_padding() {
         assert_eq!(base64("OnBhdA==").as_deref(), Some(&b":pat"[..]));
         assert_eq!(base64("YWI").as_deref(), Some(&b"ab"[..]));
@@ -407,10 +693,11 @@ mod tests {
     fn an_attestation_that_is_not_provenance_is_recorded_by_its_type_and_subjects() {
         let payload = "eyJfdHlwZSI6Imh0dHBzOi8vaW4tdG90by5pby9TdGF0ZW1lbnQvdjEiLCJzdWJqZWN0IjpbeyJuYW1lIjoiYSJ9XSwicHJlZGljYXRlVHlwZSI6Imh0dHBzOi8vc3BkeC5kZXYvRG9jdW1lbnQvdjIuMyJ9";
         let bundle = |payload_type: &str| json!({ "dsseEnvelope": { "payloadType": payload_type, "payload": payload } });
+        let statement = |payload_type| carried(&bundle(payload_type)).as_ref().and_then(summary);
         assert_eq!(
-            statement(&bundle("application/vnd.in-toto+json")),
+            statement("application/vnd.in-toto+json"),
             Some(json!({ "predicate_type": "https://spdx.dev/Document/v2.3", "subjects": ["a"] }))
         );
-        assert_eq!(statement(&bundle("text/plain")), None);
+        assert_eq!(statement("text/plain"), None);
     }
 }

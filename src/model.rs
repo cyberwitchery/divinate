@@ -107,6 +107,8 @@ pub mod aspect {
     pub const ATTESTATIONS: &str = "attestations";
     /// the commit a release was made from, and which branches read hold it.
     pub const COMMIT: &str = "commit";
+    /// the run that built each file attached to a release, and how it ended.
+    pub const BUILD: &str = "build";
     /// every update of a branch during a period: merges and pushes.
     pub const UPDATES: &str = "updates";
     /// what a ticket is: its title, labels, and whether it is open.

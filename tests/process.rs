@@ -1077,6 +1077,10 @@ fn attested() -> BTreeMap<String, (u16, String)> {
         ))
         .unwrap()
     };
+    responses.insert(
+        "https://api.github.com/repos/cyberwitchery/unsafe-budget/actions/runs/47525035223/attempts/1".into(),
+        (200, workflow_run(47_525_035_223, 1, "completed", "success")),
+    );
     for (digest, answer) in [
         (tarball.to_owned(), (200, fixture("tarball"))),
         (sbom.to_owned(), (404, fixture("sbom"))),
@@ -1091,6 +1095,18 @@ fn attested() -> BTreeMap<String, (u16, String)> {
         responses.insert(format!("{API}/attestations/{digest}?per_page=100"), answer);
     }
     responses
+}
+
+/// a workflow run as github answers it, trimmed to what divinate reads.
+fn workflow_run(id: u64, attempt: u64, status: &str, conclusion: &str) -> String {
+    let conclusion = if conclusion.is_empty() {
+        "null".to_owned()
+    } else {
+        format!("\"{conclusion}\"")
+    };
+    format!(
+        r#"{{"id":{id},"name":"release","run_attempt":{attempt},"path":".github/workflows/release.yml","event":"push","head_sha":"{RELEASED}","status":"{status}","conclusion":{conclusion}}}"#
+    )
 }
 
 #[test]
@@ -1556,6 +1572,388 @@ fn only_a_provenance_attestation_keeps_the_step() {
             "the attestations of {release} were not read in this collection"
         ))
     );
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let bits = chunk
+            .iter()
+            .fold(0_u32, |bits, byte| bits << 8 | u32::from(*byte))
+            << (8 * (3 - chunk.len()));
+        for index in 0..=chunk.len() {
+            text.push(char::from(
+                ALPHABET[(bits >> (18 - 6 * index)) as usize & 63],
+            ));
+        }
+    }
+    text
+}
+
+/// github's answer for a file with one attestation per in-toto predicate:
+/// a provenance naming a run by an invocation id, or naming none.
+fn provenances(predicates: &[serde_json::Value]) -> String {
+    let bundles = predicates
+        .iter()
+        .map(|predicate| {
+            let statement = serde_json::json!({
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": [{ "name": "a" }],
+                "predicateType": predicate["type"],
+                "predicate": predicate["predicate"],
+            });
+            serde_json::json!({ "bundle": { "dsseEnvelope": {
+                "payloadType": "application/vnd.in-toto+json",
+                "payload": base64(statement.to_string().as_bytes()),
+            } } })
+        })
+        .collect::<Vec<_>>();
+    serde_json::json!({ "attestations": bundles }).to_string()
+}
+
+fn invoked(invocation: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "https://slsa.dev/provenance/v1",
+        "predicate": { "runDetails": { "metadata": { "invocationId": invocation } } },
+    })
+}
+
+/// how the runs the files of `built` name ended, or that they couldn't be read.
+fn ran(responses: &mut BTreeMap<String, (u16, String)>) {
+    for (path, answer) in [
+        (
+            "example/service/actions/runs/101/attempts/1",
+            (200, workflow_run(101, 1, "completed", "success")),
+        ),
+        (
+            "example/service/actions/runs/102/attempts/2",
+            (200, workflow_run(102, 2, "completed", "failure")),
+        ),
+        (
+            "other/builder/actions/runs/103/attempts/1",
+            (200, workflow_run(103, 1, "completed", "cancelled")),
+        ),
+        (
+            "example/service/actions/runs/104",
+            (200, workflow_run(104, 1, "in_progress", "")),
+        ),
+        (
+            "example/service/actions/runs/105/attempts/1",
+            (404, r#"{"message":"Not Found"}"#.to_owned()),
+        ),
+        (
+            "other/private/actions/runs/106/attempts/1",
+            (
+                403,
+                r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+            ),
+        ),
+    ] {
+        responses.insert(format!("https://api.github.com/repos/{path}"), answer);
+    }
+}
+
+/// a release whose files were built by runs that ended in every way, or whose
+/// runs could not be read.
+fn built() -> BTreeMap<String, (u16, String)> {
+    let mut responses = repository(3);
+    let denied = (
+        403,
+        r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+    );
+    let run = |repository: &str, rest: &str| {
+        format!("https://github.com/{repository}/actions/runs/{rest}")
+    };
+    let runs = |invocations: &[&str]| {
+        let predicates = invocations.iter().map(|invocation| invoked(invocation));
+        (200, provenances(&predicates.collect::<Vec<_>>()))
+    };
+    let other = |predicate: serde_json::Value| (200, provenances(&[predicate]));
+    let files = [
+        (
+            "success-a.tar.gz",
+            runs(&[&run("example/service", "101/attempts/1")]),
+        ),
+        (
+            "success-b.tar.gz",
+            runs(&[&run("example/service", "101/attempts/1")]),
+        ),
+        (
+            "failure.tar.gz",
+            runs(&[&run("example/service", "102/attempts/2")]),
+        ),
+        (
+            "cancelled.tar.gz",
+            runs(&[&run("other/builder", "103/attempts/1")]),
+        ),
+        ("running.tar.gz", runs(&[&run("example/service", "104")])),
+        (
+            "missing.tar.gz",
+            runs(&[&run("example/service", "105/attempts/1")]),
+        ),
+        (
+            "denied.tar.gz",
+            runs(&[&run("other/private", "106/attempts/1")]),
+        ),
+        (
+            "malformed.tar.gz",
+            runs(&[&run("example/service", "+101/attempts/1")]),
+        ),
+        (
+            "elsewhere.tar.gz",
+            runs(&["https://ghe.example.com/example/service/actions/runs/101"]),
+        ),
+        (
+            "unnamed.tar.gz",
+            other(serde_json::json!({ "type": "https://slsa.dev/provenance/v1", "predicate": {} })),
+        ),
+        (
+            "two.tar.gz",
+            runs(&[
+                &run("example/service", "101/attempts/1"),
+                &run("example/service", "102/attempts/2"),
+            ]),
+        ),
+        (
+            "checksums.txt",
+            (404, r#"{"message":"Not Found"}"#.to_owned()),
+        ),
+        ("unread.tar.gz", denied),
+        (
+            "sbom.cdx.json",
+            other(serde_json::json!({ "type": "https://cyclonedx.org/bom", "predicate": {} })),
+        ),
+    ];
+    let digest = |n: usize| format!("sha256:{n:064x}");
+    let assets = (0..files.len())
+        .map(|n| {
+            format!(
+                r#"{{"name":"{}","size":1,"digest":"{}"}}"#,
+                files[n].0,
+                digest(n)
+            )
+        })
+        .collect::<Vec<_>>();
+    responses.insert(
+        format!("{API}/releases?per_page=100"),
+        (
+            200,
+            format!(
+                r#"[{{"id":94,"tag_name":"v2.0.0","name":"v2.0.0","draft":false,"prerelease":false,"published_at":"2026-03-20T10:00:00Z","author":{},"assets":[{}]}}]"#,
+                user(2),
+                assets.join(",")
+            ),
+        ),
+    );
+    tagged(&mut responses, "v2.0.0");
+    for (n, (_, answer)) in files.into_iter().enumerate() {
+        responses.insert(
+            format!("{API}/attestations/{}?per_page=100", digest(n)),
+            answer,
+        );
+    }
+    ran(&mut responses);
+    responses
+}
+
+#[test]
+fn the_run_that_built_each_attached_file_is_read_with_how_it_ended() {
+    let (collection, transcripts) = collect(&built());
+    let release = "github:example/service release v2.0.0";
+    let statement = collection.statement_about(release, "build").unwrap();
+    let value = statement.reading.value().unwrap();
+    assert_eq!(value["signatures_checked"], false);
+    let file = |name: &str| {
+        value["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| file["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let succeeded = serde_json::json!({
+        "repository": "example/service", "id": 101, "attempt": 1,
+        "workflow": ".github/workflows/release.yml", "event": "push",
+        "head_sha": RELEASED, "status": "completed", "conclusion": "success",
+    });
+    assert_eq!(
+        file("success-a.tar.gz")["runs"],
+        serde_json::json!([succeeded])
+    );
+    assert_eq!(file("two.tar.gz")["runs"][0], succeeded);
+    assert_eq!(file("two.tar.gz")["runs"][1]["conclusion"], "failure");
+    assert_eq!(
+        file("running.tar.gz")["runs"],
+        serde_json::json!([{
+            "repository": "example/service", "id": 104, "attempt": null,
+            "workflow": ".github/workflows/release.yml", "event": "push",
+            "head_sha": RELEASED, "status": "in_progress", "conclusion": null,
+        }])
+    );
+    assert_eq!(
+        file("missing.tar.gz")["runs"],
+        serde_json::json!([{
+            "repository": "example/service", "id": 105, "attempt": 1,
+            "gap": "not found, or not visible to this credential: HTTP 404: Not Found",
+        }])
+    );
+    assert_eq!(
+        file("denied.tar.gz")["runs"][0]["gap"],
+        "permission denied: HTTP 403: Resource not accessible by integration"
+    );
+    assert_eq!(
+        file("malformed.tar.gz")["runs"],
+        serde_json::json!([{
+            "invocation": "https://github.com/example/service/actions/runs/+101/attempts/1",
+            "gap": "its provenance names a run that is not a github actions run divinate reads",
+        }])
+    );
+    assert_eq!(
+        file("unnamed.tar.gz")["runs"],
+        serde_json::json!([{ "gap": "its provenance names no run" }])
+    );
+    assert_eq!(
+        file("checksums.txt")["gap"],
+        "it has no provenance attestation"
+    );
+    assert_eq!(
+        file("sbom.cdx.json")["gap"],
+        "it has no provenance attestation"
+    );
+    assert_eq!(
+        file("unread.tar.gz")["gap"],
+        "its attestations could not be read: permission denied: HTTP 403: Resource not accessible by integration"
+    );
+    let read = |run: &str| {
+        transcripts
+            .iter()
+            .filter(|transcript| {
+                transcript.contents.resource == "github/workflow-run/v1"
+                    && transcript.parameter("run") == Some(run)
+            })
+            .count()
+    };
+    assert_eq!(read("101"), 1);
+    assert_eq!(
+        ["102", "103", "104", "105", "106"].map(read),
+        [1, 1, 1, 1, 1]
+    );
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+#[test]
+fn a_build_step_is_kept_only_when_every_counted_file_came_from_a_run_that_succeeded() {
+    let (mut collection, _) = collect(&built());
+    let release = "github:example/service release v2.0.0";
+    let outcome = |asset: &str, collection: &Collection| {
+        let step = format!("process: releases\nitems:\n  kind: release\nsteps:\n  - name: built by a run that succeeded\n    build: succeeded\n    asset: {asset}\n");
+        checked_with(&step, collection).rows[0].outcomes[0].clone()
+    };
+    let unknown = |why: &str| {
+        Outcome::CannotTell(format!(
+            "whether {why} came from a run that succeeded is not known"
+        ))
+    };
+    assert_eq!(outcome("'success-*'", &collection), Outcome::Kept);
+    assert_eq!(
+        outcome("failure.tar.gz", &collection),
+        Outcome::Broken("failure.tar.gz was built by run 102 attempt 2 of example/service, and the run as a whole concluded failure".into())
+    );
+    assert_eq!(
+        outcome("cancelled.tar.gz", &collection),
+        Outcome::Broken("cancelled.tar.gz was built by run 103 attempt 1 of other/builder, and the run as a whole concluded cancelled".into())
+    );
+    assert_eq!(
+        outcome("two.tar.gz", &collection),
+        Outcome::Broken("two.tar.gz was built by run 102 attempt 2 of example/service, and the run as a whole concluded failure".into())
+    );
+    assert_eq!(
+        outcome("[running.tar.gz, failure.tar.gz]", &collection),
+        Outcome::Broken("failure.tar.gz was built by run 102 attempt 2 of example/service, and the run as a whole concluded failure".into())
+    );
+    assert_eq!(
+        outcome("running.tar.gz", &collection),
+        unknown("running.tar.gz (run 104 of example/service has not finished: in_progress)")
+    );
+    assert_eq!(
+        outcome("missing.tar.gz", &collection),
+        unknown(
+            "missing.tar.gz (not found, or not visible to this credential: HTTP 404: Not Found)"
+        )
+    );
+    assert_eq!(
+        outcome("denied.tar.gz", &collection),
+        unknown(
+            "denied.tar.gz (permission denied: HTTP 403: Resource not accessible by integration)"
+        )
+    );
+    assert_eq!(
+        outcome("elsewhere.tar.gz", &collection),
+        unknown("elsewhere.tar.gz (its provenance names a run that is not a github actions run divinate reads)")
+    );
+    assert_eq!(
+        outcome("unnamed.tar.gz", &collection),
+        unknown("unnamed.tar.gz (its provenance names no run)")
+    );
+    assert_eq!(
+        outcome("[success-a.tar.gz, checksums.txt]", &collection),
+        unknown("checksums.txt (it has no provenance attestation)")
+    );
+    assert_eq!(
+        outcome("unread.tar.gz", &collection),
+        unknown("unread.tar.gz (its attestations could not be read: permission denied: HTTP 403: Resource not accessible by integration)")
+    );
+    assert_eq!(
+        outcome("'*.sig'", &collection),
+        Outcome::Broken("no attached file *.sig".into())
+    );
+    collection
+        .contents
+        .derived
+        .statements
+        .retain(|statement| statement.aspect != "build");
+    assert_eq!(
+        outcome("'*'", &collection),
+        Outcome::CannotTell(format!(
+            "the runs that built the files of {release} were not read in this collection"
+        ))
+    );
+}
+
+#[test]
+fn a_build_is_asked_for_in_words() {
+    let refused = |text: &str, why: &str| {
+        let error = definition(text).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    };
+    let releases = "process: p\nitems:\n  kind: release\nsteps:\n  - name: s\n";
+    refused(
+        &format!("{releases}    build: passed\n"),
+        "`build` is one of `succeeded`, not \"passed\"",
+    );
+    for other in [
+        "attestation: provenance",
+        "commit: on a protected branch",
+        "event: published",
+    ] {
+        refused(
+            &format!("{releases}    build: succeeded\n    {other}\n"),
+            "exactly one of",
+        );
+    }
+    refused(
+        &format!("{releases}    build: succeeded\n    within: 7d\n"),
+        "stand alone",
+    );
+    let process = definition(&format!(
+        "{releases}    build: succeeded\n    asset: '*.tar.gz'\n"
+    ))
+    .unwrap();
+    assert_eq!(process.steps[0].build, Some(process::Build::Succeeded));
 }
 
 #[test]

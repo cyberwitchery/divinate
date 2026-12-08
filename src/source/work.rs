@@ -449,6 +449,36 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
+    /// record, per file attached to a release, the runs its provenance
+    /// attestations name and how each ended, or why that is not known. the
+    /// signatures of the attestations are not checked, and the record says so.
+    pub fn build(&mut self, release: &str, files: &[Value], from: &[&Transcript]) -> Result<()> {
+        let mut statement = build::state(
+            &self.host.uid(kind::RELEASE, release),
+            aspect::BUILD,
+            Reading::recorded(json!({ "signatures_checked": false, "files": files }))?,
+            from,
+        );
+        let unknown = files
+            .iter()
+            .filter(|file| {
+                file["gap"].is_string()
+                    || file["runs"]
+                        .as_array()
+                        .is_some_and(|runs| runs.iter().any(|run| run["gap"].is_string()))
+            })
+            .filter_map(|file| file["name"].as_str())
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            statement.note = Some(format!(
+                "the run that built {} is not known",
+                unknown.join(", ")
+            ));
+        }
+        self.derived.statements.push(statement);
+        Ok(())
+    }
+
     /// record the commit a release was made from and, for each branch read,
     /// whether its history holds that commit, or why the commit is not known.
     pub fn commit(&mut self, release: &str, commit: Commit) -> Result<()> {

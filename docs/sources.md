@@ -80,6 +80,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | releases | releases and their assets | releases and their asset links | |
 | attestations of attached files | artifact attestations | not read | not read |
 | the commit a release was made from | the release’s tag, and a comparison with each branch read | not read | not read |
+| the run that built an attached file | the workflow run the file’s provenance names | not read | not read |
 | findings | code scanning, dependabot, and secret scanning alerts | | |
 
 ## github
@@ -118,9 +119,15 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   each branch whose settings it read with that commit, once per commit:
   github’s `behind` or `identical` means the branch’s history holds it. that
   is as of the collection.
+- **builds.** when a file’s slsa provenance v1 attestation names its run as
+  `https://github.com/{owner}/{repository}/actions/runs/{id}`, with or without
+  `/attempts/{attempt}`, divinate reads that run, or that attempt of it, once
+  however many files name it. a run in another repository is read the same
+  way. an invocation id of any other shape isn’t read.
 - **how long it takes.** expect about five requests per pull request in the
   period, one per file attached to a release in it, and for each release one
-  for its tag, one per annotated tag, and one per branch read.
+  for its tag, one per annotated tag, one per branch read, and one per
+  distinct run its files’ provenance names, usually one.
 
 ## gitlab
 
