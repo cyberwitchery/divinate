@@ -70,7 +70,8 @@ workflow, and the commit the file was built from. divinate doesn’t check the
 signatures of attestations, so this is what they claim, not proof that it’s
 true. a github release also has the commit its tag points to, and for each
 branch the collection read whether that branch held the commit when it was
-read.
+read, and for each attached file the workflow runs its provenance names and
+how each ended.
 
 the record also holds everything that happened to each of them:
 

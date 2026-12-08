@@ -210,6 +210,11 @@ pub struct Step {
     /// files whose names match count.
     pub attestation: Option<Attestation>,
     #[serde(default)]
+    /// instead of an event: the runs that built the files attached to the
+    /// release ended this way, such as `succeeded`. with `asset`, only the
+    /// files whose names match count.
+    pub build: Option<Build>,
+    #[serde(default)]
     /// instead of an event: the commit the release was made from is in the
     /// history of a branch, as of the collection, such as `on a protected branch`.
     pub commit: Option<Commit>,
@@ -484,6 +489,41 @@ impl TryFrom<String> for Attestation {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "String")]
+/// how the runs that built the files attached to a release must have ended,
+/// named in words.
+pub enum Build {
+    /// every run the provenance of a file names concluded `success`.
+    Succeeded,
+}
+
+impl Build {
+    const ALL: [Self; 1] = [Self::Succeeded];
+
+    /// the ending in the words a definition uses.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+        }
+    }
+}
+
+impl TryFrom<String> for Build {
+    type Error = String;
+
+    fn try_from(written: String) -> std::result::Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|build| build.words() == written)
+            .ok_or_else(|| {
+                let known = Self::ALL.map(|build| format!("`{}`", build.words()));
+                format!("`build` is one of {}, not {written:?}", known.join(", "))
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
 /// where the commit a release was made from must be, named in words.
 pub enum Commit {
     /// in the history of a branch that classic protection or a ruleset governs.
@@ -693,13 +733,15 @@ fn validate(process: &Process) -> Result<()> {
         let asked = [
             !step.event.0.is_empty(),
             step.label.is_some(),
-            step.asset.is_some() || step.attestation.is_some(),
+            step.asset.is_some() || step.attestation.is_some() || step.build.is_some(),
             step.commit.is_some(),
             step.uses.is_some(),
         ];
-        if asked.iter().filter(|asked| **asked).count() != 1 {
+        if asked.iter().filter(|asked| **asked).count() != 1
+            || (step.attestation.is_some() && step.build.is_some())
+        {
             return Err(Error::Invalid(format!(
-                "step {:?}: use exactly one of `event`, `label`, `asset`, `commit`, and `uses`, or `attestation` with or without `asset`",
+                "step {:?}: use exactly one of `event`, `label`, `asset`, `commit`, and `uses`, or `attestation` or `build` with or without `asset`",
                 step.name
             )));
         }
@@ -713,7 +755,7 @@ fn validate(process: &Process) -> Result<()> {
         let counted = step.at_least.is_some() || step.of.is_some() || step.named.is_some();
         if step.event.0.is_empty() && (timed || counted || step.by.is_some()) {
             return Err(Error::Invalid(format!(
-                "step {:?}: `label`, `asset`, `attestation`, `commit`, and `uses` stand alone, or with `linked`",
+                "step {:?}: `label`, `asset`, `attestation`, `build`, `commit`, and `uses` stand alone, or with `linked`",
                 step.name
             )));
         }

@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    duration, Attestation, By, Commit, Contribution, Count, Covered, Found, Measure, Measured,
-    Outcome, Patterns, Process, Report, Row, Rule, Selected, Selection, Setting, Step, Target,
-    When,
+    duration, Attestation, Build, By, Commit, Contribution, Count, Covered, Found, Measure,
+    Measured, Outcome, Patterns, Process, Report, Row, Rule, Selected, Selection, Setting, Step,
+    Target, When,
 };
 use serde_json::{json, Value};
 
@@ -650,6 +650,9 @@ impl<'a> Index<'a> {
         if let Some(attestation) = step.attestation {
             return Some(self.attested(attestation, step.asset.as_ref(), target));
         }
+        if let Some(build) = step.build {
+            return Some(self.built(build, step.asset.as_ref(), target));
+        }
         if let Some(commit) = step.commit {
             return Some(self.made_from(commit, target));
         }
@@ -748,6 +751,87 @@ impl<'a> Index<'a> {
             Outcome::CannotTell(format!(
                 "no {named} that was read has a {wanted} attestation, and the attestations of {} could not be read",
                 unread.join(", ")
+            ))
+        }
+    }
+
+    /// whether every run that built the files attached to a release, of those
+    /// matching `asset` when it is given, succeeded as a whole.
+    fn built(&self, build: Build, asset: Option<&Patterns>, target: &Entity) -> Outcome {
+        let Build::Succeeded = build;
+        if target.kind != kind::RELEASE {
+            return Outcome::NotApplicable(format!("a {} has no attached files", target.kind));
+        }
+        let Some(statement) = self.derived.statement(&target.uid, aspect::BUILD) else {
+            return Outcome::CannotTell(format!(
+                "the runs that built the files of {} were not read in this collection",
+                target.name
+            ));
+        };
+        let Some(value) = statement.reading.value() else {
+            let reason = statement.reading.gap_reason().unwrap_or_default();
+            return Outcome::CannotTell(format!("the runs could not be read ({reason})"));
+        };
+        let files = value["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|file| {
+                asset.is_none_or(|asset| {
+                    file["name"]
+                        .as_str()
+                        .is_some_and(|name| asset.match_any(name, None))
+                })
+            })
+            .collect::<Vec<_>>();
+        if files.is_empty() {
+            let named = asset.map_or_else(
+                || "attached file".to_owned(),
+                |asset| format!("attached file {}", asset.0.join(" or ")),
+            );
+            return Outcome::Broken(format!("no {named}"));
+        }
+        let mut unknown = Vec::new();
+        for file in files {
+            let name = file["name"].as_str().unwrap_or_default();
+            let Some(runs) = file["runs"].as_array() else {
+                unknown.push(format!(
+                    "{name} ({})",
+                    file["gap"].as_str().unwrap_or_default()
+                ));
+                continue;
+            };
+            for run in runs {
+                let status = run["status"].as_str();
+                match (status, run["conclusion"].as_str()) {
+                    (Some("completed"), Some("success")) => {}
+                    (Some("completed"), Some(conclusion)) => {
+                        return Outcome::Broken(format!(
+                            "{name} was built by {}, and the run as a whole concluded {conclusion}",
+                            run_name(run)
+                        ));
+                    }
+                    (Some("completed"), None) => unknown.push(format!(
+                        "{name} ({} completed with no conclusion)",
+                        run_name(run)
+                    )),
+                    (Some(status), _) => unknown.push(format!(
+                        "{name} ({} has not finished: {status})",
+                        run_name(run)
+                    )),
+                    (None, _) => unknown.push(format!(
+                        "{name} ({})",
+                        run["gap"].as_str().unwrap_or_default()
+                    )),
+                }
+            }
+        }
+        if unknown.is_empty() {
+            Outcome::Kept
+        } else {
+            Outcome::CannotTell(format!(
+                "whether {} came from a run that succeeded is not known",
+                unknown.join(", ")
             ))
         }
     }
@@ -1491,6 +1575,15 @@ fn each_named(
         Outcome::Broken(format!("closed without {wanted} named {missing}"))
     } else {
         Outcome::Pending(format!("no {wanted} named {missing} yet"))
+    }
+}
+
+/// a run as a reason names it.
+fn run_name(run: &Value) -> String {
+    let repository = run["repository"].as_str().unwrap_or_default();
+    match run["attempt"].as_u64() {
+        Some(attempt) => format!("run {} attempt {attempt} of {repository}", run["id"]),
+        None => format!("run {} of {repository}", run["id"]),
     }
 }
 

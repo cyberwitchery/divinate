@@ -211,6 +211,49 @@ four annotated tags), the whole statement is a gap with the reason. whether a
 branch is protected is in that branch’s own statements, which the `branch`
 entity names.
 
+a github release has a fifth statement, with the aspect `build`. it holds, for
+each attached file, the runs its provenance attestations name and how each
+ended, as github answered when the run was read:
+
+```json
+{
+  "signatures_checked": false,
+  "files": [
+    {
+      "name": "unsafe-budget-v0.6.1-x86_64-unknown-linux-gnu.tar.gz",
+      "digest": "sha256:ffaa8ec6abb740226f0c6cb714bb2773ec66fcc32b4278318bbf7ebc7ae29903",
+      "runs": [
+        {
+          "repository": "cyberwitchery/unsafe-budget",
+          "id": 47525035223,
+          "attempt": 1,
+          "workflow": ".github/workflows/release.yml",
+          "event": "push",
+          "head_sha": "76075fa4d8d975ddbab7234feb00a9a751e07f29",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "sbom-v0.6.1-unsafe-budget.cdx.json",
+      "digest": "sha256:a1ef15e6867f86d998d708f6b3e90767dfbabb8a388cd19e50f1a2e517c2d10b",
+      "gap": "it has no provenance attestation"
+    }
+  ]
+}
+```
+
+`attempt` is null when the provenance names the run without one. a file has a
+`gap` with the reason instead of `runs` when its attestations couldn’t be read
+or it has no provenance attestation. a run has a `gap` with the reason instead
+of what github said when it couldn’t be read, and a provenance that names no
+run, or one that is not a github actions run, gives an entry with only a
+`gap` (and the `invocation` it named, if any). two provenances that name
+different runs give two entries. the statement has a note naming every file
+with a gap. `head_sha` is the commit the run built, which a rule can compare
+with the `commit` statement’s.
+
 the second has the aspect `events` and lists the events that happened to it.
 when a part of them couldn’t be read (say the ci results, while the reviews
 could), its value has an `unread` entry with the kinds of event that are
