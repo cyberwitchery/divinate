@@ -40,6 +40,7 @@ pub fn summary(statement: &Statement) -> String {
         aspect::REVIEW_POLICY => review_summary(value),
         aspect::REQUIRED_CHECKS => checks_summary(value),
         aspect::BYPASS_LIST => bypass_summary(value),
+        aspect::RULES_HISTORY => history_summary(value),
         _ => "recorded".into(),
     }
 }
@@ -110,6 +111,25 @@ fn rules_summary(value: &Value) -> String {
     } else {
         types.join(", ")
     }
+}
+
+fn history_summary(value: &Value) -> String {
+    let rulesets = items(value, "rulesets");
+    if rulesets.is_empty() {
+        return "no rulesets".into();
+    }
+    let parts = rulesets.iter().map(|ruleset| {
+        let source = ruleset["source"].as_str().unwrap_or("unknown source");
+        if ruleset.get("gap").is_some() {
+            return format!("{source} not read");
+        }
+        match items(&ruleset["history"], "changes").len() {
+            0 => format!("{source} unchanged"),
+            1 => format!("{source} changed once"),
+            changes => format!("{source} changed {changes} times"),
+        }
+    });
+    parts.collect::<Vec<_>>().join("; ")
 }
 
 fn bypass_summary(value: &Value) -> String {

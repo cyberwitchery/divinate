@@ -1425,6 +1425,7 @@ fn a_branch_with_rules_is_protected_and_one_whose_protection_is_unread_cannot_te
         format!("{API}/rulesets/26609762"),
         ruleset(26_609_762, None),
     );
+    history_denied(&mut responses);
     let (collection, _) = collect(&responses);
     assert_eq!(made_from(&collection)["v1"], Outcome::Kept);
 }
@@ -2091,6 +2092,7 @@ fn a_branch_is_checked_for_its_settings_on_github() {
     for id in [25_620_041, 26_609_762] {
         responses.insert(format!("{API}/rulesets/{id}"), ruleset(id, None));
     }
+    history_denied(&mut responses);
     assert_eq!(
         main(&responses),
         [
@@ -2167,6 +2169,19 @@ fn ruleset(id: u64, actors: Option<&str>) -> (u16, String) {
     )
 }
 
+/// the answer github gives the app for the history of either ruleset.
+fn history_denied(responses: &mut BTreeMap<String, (u16, String)>) {
+    for id in [25_620_041, 26_609_762] {
+        responses.insert(
+            format!("{API}/rulesets/{id}/history?per_page=100"),
+            (
+                403,
+                r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+            ),
+        );
+    }
+}
+
 const BYPASS: &str = r"
 process: bypass
 branches:
@@ -2191,6 +2206,7 @@ fn who_may_bypass_a_ruleset_is_read_once_and_decides_both_settings() {
     let second = format!("{API}/rulesets/26609762");
     responses.insert(first.clone(), ruleset(25_620_041, Some("[]")));
     responses.insert(second.clone(), ruleset(26_609_762, Some("[]")));
+    history_denied(&mut responses);
     let main = |responses: &BTreeMap<String, (u16, String)>| {
         let (collection, transcripts) = collect(responses);
         let read = transcripts
@@ -2198,6 +2214,11 @@ fn who_may_bypass_a_ruleset_is_read_once_and_decides_both_settings() {
             .filter(|transcript| transcript.contents.resource == "github/ruleset/v1")
             .count();
         assert_eq!(read, 2);
+        let histories = transcripts
+            .iter()
+            .filter(|transcript| transcript.contents.resource == "github/ruleset-history/v1")
+            .count();
+        assert_eq!(histories, 2);
         checked_with(BYPASS, &collection).branches[0]
             .outcomes
             .clone()
@@ -2258,6 +2279,7 @@ fn rulesets_alone_decide_both_settings_and_an_unknown_actor_is_not_harmless() {
         format!("{API}/rulesets/26609762"),
         ruleset(26_609_762, Some("[]")),
     );
+    history_denied(&mut responses);
     let main = |responses: &BTreeMap<String, (u16, String)>| {
         checked_with(BYPASS, &collect(responses).0).branches[0]
             .outcomes

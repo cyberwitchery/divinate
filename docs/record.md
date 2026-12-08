@@ -53,6 +53,7 @@ into.
 | review policy | how many approvals a pull request needs before it can be merged, and where that requirement comes from |
 | required checks | which ci checks have to pass before a merge |
 | bypass list | who may go around its rules, and which rule lets them |
+| rules history | for one repository on github: what each ruleset that governs the branch was before the period, each change to it in the period, and who made it |
 
 the branch rows are the ones to watch in `divinate ledger`. if someone turns
 off required reviews on `main`, the next collection shows `review policy` with
