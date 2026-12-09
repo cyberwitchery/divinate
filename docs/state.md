@@ -290,6 +290,56 @@ nobody. a list that couldn’t be read has a `gap` with the reason instead, and
 the statement a note that names it. when no list could be read, the whole
 statement is a gap.
 
+in a collection of one github repository, each branch also has a statement
+with the aspect `rules history`. it holds what each ruleset that governs the
+branch was during the period, from the ruleset’s own history:
+
+```json
+{
+  "branch": "main",
+  "rulesets": [
+    {
+      "source": "ruleset 25620041",
+      "ruleset": 25620041,
+      "history": {
+        "created_at": "2025-09-01T10:00:00.000+02:00",
+        "updated_at": "2026-03-26T10:00:00.000+01:00",
+        "before": {
+          "version": 2,
+          "updated_at": "2025-12-01T09:00:00Z",
+          "actor": {"id": 5, "type": "User"},
+          "target": "branch",
+          "enforcement": "active",
+          "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+          "rules": [{"type": "pull_request", "parameters": {"required_approving_review_count": 2}}]
+        },
+        "changes": [
+          {"version": 3, "updated_at": "2026-02-10T09:00:00Z", "actor": {"id": 5, "type": "User"}, "target": "branch", "enforcement": "active", "conditions": {}, "rules": []}
+        ]
+      }
+    },
+    {
+      "source": "organisation ruleset 7",
+      "ruleset": 7,
+      "gap": "permission denied: HTTP 403: Resource not accessible by integration"
+    }
+  ]
+}
+```
+
+`before` is the newest version made by the start of the period, and `null`
+only when the ruleset was made after the start. `changes` are the versions
+made in the period that github still lists, oldest first. each version keeps
+who made it and the ruleset’s `target`, `enforcement`, `conditions`, and
+`rules` as github returns them. a history that couldn’t be read has a `gap`
+with the reason instead, and the statement a note that names it. github keeps
+a limited history, so a ruleset with no version listed by the start has a
+`gap` too, unless its `created_at` is after the start. for a ruleset made in
+the period, github may no longer list its first versions: from its
+`created_at` to its first change, what it was is not known. when no history
+could be read, the whole statement is a gap. no step uses this statement yet:
+a merged change is still held to the policy read closest after its merge.
+
 ### relations
 
 a relation connects two entities.

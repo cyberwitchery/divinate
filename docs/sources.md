@@ -73,6 +73,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | review policy | branch protection and rulesets | approval settings and approval rules | branch policies |
 | required checks | branch protection and rulesets | the project’s merge settings | build and status policies |
 | who may bypass a branch’s rules | branch protection and the bypass lists of rulesets | not read | not read |
+| how a branch’s rules changed in the period | ruleset history | not read | not read |
 | checks on a change | check runs and commit statuses | pipelines, and the jobs on the latest commit | policy evaluations |
 | branch updates | the branch’s activity | push events | pushes |
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
@@ -94,8 +95,19 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   require, with a note. github shows the bypass list of a ruleset only to a
   token that may edit the ruleset, usually an admin of the repository, or of
   the organisation for an organisation’s ruleset. otherwise that part of the
-  `bypass list` row is a gap, never an empty list. the three alert rows need a
-  token that may read security events.
+  `bypass list` row is a gap, never an empty list. the history of a ruleset
+  needs a token that may administer the repository, or the organisation for
+  an organisation’s ruleset (`administration: write` for a github app).
+  otherwise that part of the `rules history` row is a gap. the three alert
+  rows need a token that may read security events.
+- **ruleset history.** when divinate reads one repository, it reads the
+  history of each ruleset that governs a branch it reads, once per
+  repository. that is one request per 100 versions of the ruleset, and one per
+  version needed: the newest one made by the start of the period, and each one
+  made in it. a ruleset that needs more than 20 versions is a gap, and none of
+  them is read, so one ruleset takes at most 20 requests for its versions. the
+  history of an enterprise ruleset isn’t read. classic branch protection has
+  no history divinate can read.
 - **scanners that are off.** a scanner that isn’t enabled shows up as `no
   findings` with a note saying so.
 - **reviews.** a dismissed review is recorded as `approval withdrawn`.

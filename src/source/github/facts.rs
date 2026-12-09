@@ -8,10 +8,12 @@ use serde_json::{json, Map, Value};
 
 use super::capture::{
     BRANCH_PROTECTION, BRANCH_RULES, ORGANISATION, REPOSITORIES, REPOSITORY, RULESET,
+    RULESET_HISTORY, RULESET_VERSION,
 };
 use super::HOST;
 use crate::error::{Error, Result};
 use crate::model::{aspect, kind, Derived, Entity, Reading, Statement};
+use crate::parse_time;
 use crate::source::build::{self, find, items, not_expected, peek, single, state};
 use crate::source::work::Work;
 use crate::transcript::{Termination, Transcript};
@@ -51,6 +53,79 @@ pub fn rulesets(rules: &Transcript) -> BTreeSet<u64> {
         .iter()
         .filter_map(|rule| rule["ruleset_id"].as_u64())
         .collect()
+}
+
+/// the most versions of one ruleset read for one period.
+pub const MAX_VERSIONS: usize = 20;
+
+/// where a ruleset reading says the ruleset is defined: its level and its owner.
+#[must_use]
+pub fn defined_by(ruleset: &Transcript) -> Option<(String, String)> {
+    if ruleset.contents.termination.gap().is_some() {
+        return None;
+    }
+    let ruleset = peek(ruleset)?;
+    Some((
+        ruleset["source_type"].as_str()?.to_owned(),
+        ruleset["source"].as_str()?.to_owned(),
+    ))
+}
+
+/// the versions that tell what a ruleset was during a period.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Needed {
+    /// the newest version made by the start of the period.
+    pub before: Option<u64>,
+    /// each version made in the period, oldest first.
+    pub changes: Vec<u64>,
+}
+
+/// the versions of a ruleset a history transcript says are needed for the
+/// period it was read for.
+///
+/// # Errors
+///
+/// returns the reason when the history was not read, a version does not say
+/// when it was made, or more than [`MAX_VERSIONS`] are needed.
+pub fn needed_versions(history: &Transcript) -> std::result::Result<Needed, String> {
+    if let Some(reason) = history.contents.termination.gap() {
+        return Err(reason);
+    }
+    let time = |name| {
+        history
+            .parameter(name)
+            .and_then(|time| parse_time(time).ok())
+    };
+    let (Some(from), Some(until)) = (time("from"), time("until")) else {
+        return Err("the history does not say which period it was read for".into());
+    };
+    let mut versions = Vec::new();
+    for version in build::list(history).map_err(|error| error.to_string())? {
+        let made = version["updated_at"]
+            .as_str()
+            .and_then(|time| parse_time(time).ok());
+        match (made, version["version_id"].as_u64()) {
+            (Some(made), Some(id)) => versions.push((made, id)),
+            _ => return Err("a version does not say when it was made".into()),
+        }
+    }
+    versions.sort_unstable();
+    versions.dedup();
+    let start = versions.partition_point(|(made, _)| *made <= from);
+    let end = versions
+        .partition_point(|(made, _)| *made <= until)
+        .max(start);
+    let needed = Needed {
+        before: start.checked_sub(1).map(|newest| versions[newest].1),
+        changes: versions[start..end].iter().map(|(_, id)| *id).collect(),
+    };
+    let count = needed.changes.len() + usize::from(needed.before.is_some());
+    if count > MAX_VERSIONS {
+        return Err(format!(
+            "{count} versions are needed, more than the {MAX_VERSIONS} divinate reads"
+        ));
+    }
+    Ok(needed)
 }
 
 /// derive everything the transcripts of one github reading say.
@@ -120,7 +195,7 @@ fn derive_repository(about: &Transcript, transcripts: &[Transcript]) -> Result<D
         repositories.insert(entity.name.clone(), (entity.uid.clone(), id));
         entity
     };
-    branches(transcripts, &repositories, &mut derived)?;
+    branches(transcripts, &repositories, true, &mut derived)?;
     let default = default_branch(about);
     let branches = derived
         .entities
@@ -181,31 +256,48 @@ fn derive_organisation(listing: &Transcript, transcripts: &[Transcript]) -> Resu
         .statements
         .push(population(&root, organisation, listing, &by_name)?);
     derived.entities.push(root);
-    branches(transcripts, &by_name, &mut derived)?;
+    branches(transcripts, &by_name, false, &mut derived)?;
     Ok(derived)
 }
 
-/// the default branch of each repository read, and what the source says of it.
+/// the history read for each ruleset of one repository, and each version read.
+#[derive(Clone, Default)]
+struct Histories<'a> {
+    lists: BTreeMap<u64, &'a Transcript>,
+    versions: BTreeMap<(u64, u64), &'a Transcript>,
+}
+
+/// the default branch of each repository read, and what the source says of
+/// it. with `history`, each branch also gets what its rulesets were during
+/// the period.
 fn branches(
     transcripts: &[Transcript],
     repositories: &BTreeMap<String, (String, u64)>,
+    history: bool,
     derived: &mut Derived,
 ) -> Result<()> {
     // the two readings of each branch, by repository and branch.
     let mut read = BTreeMap::<(&str, &str), (Option<&Transcript>, Option<&Transcript>)>::new();
     let mut rulesets = BTreeMap::<&str, BTreeMap<u64, &Transcript>>::new();
+    let mut histories = BTreeMap::<&str, Histories>::new();
     for transcript in transcripts {
         let subject = transcript.contents.subject.as_str();
         let key = (subject, transcript.parameter("branch").unwrap_or_default());
-        match transcript.contents.resource.as_str() {
-            BRANCH_PROTECTION => read.entry(key).or_default().0 = Some(transcript),
-            BRANCH_RULES => read.entry(key).or_default().1 = Some(transcript),
-            RULESET => {
-                if let Some(id) = transcript
-                    .parameter("ruleset")
-                    .and_then(|id| id.parse().ok())
-                {
-                    rulesets.entry(subject).or_default().insert(id, transcript);
+        let number = |name| transcript.parameter(name).and_then(|id| id.parse().ok());
+        match (transcript.contents.resource.as_str(), number("ruleset")) {
+            (BRANCH_PROTECTION, _) => read.entry(key).or_default().0 = Some(transcript),
+            (BRANCH_RULES, _) => read.entry(key).or_default().1 = Some(transcript),
+            (RULESET, Some(id)) => {
+                rulesets.entry(subject).or_default().insert(id, transcript);
+            }
+            (RULESET_HISTORY, Some(id)) => {
+                let lists = &mut histories.entry(subject).or_default().lists;
+                lists.insert(id, transcript);
+            }
+            (RULESET_VERSION, Some(id)) => {
+                if let Some(version) = number("version") {
+                    let versions = &mut histories.entry(subject).or_default().versions;
+                    versions.insert((id, version), transcript);
                 }
             }
             _ => {}
@@ -230,12 +322,14 @@ fn branches(
             Some(repository.clone()),
         );
         let rulesets = rulesets.get(subject).cloned().unwrap_or_default();
+        let histories = history.then(|| histories.get(subject).cloned().unwrap_or_default());
         derived.statements.extend(branch_statements(
             &branch.uid,
             name,
             protection,
             rules,
             &rulesets,
+            histories.as_ref(),
         )?);
         derived.entities.push(branch);
     }
@@ -327,6 +421,7 @@ fn branch_statements(
     protection: &Transcript,
     rules: &Transcript,
     rulesets: &BTreeMap<u64, &Transcript>,
+    histories: Option<&Histories>,
 ) -> Result<Vec<Statement>> {
     let protection_reading = protection_reading(protection, branch)?;
     let rules_reading = rules_reading(rules, branch)?;
@@ -386,7 +481,12 @@ fn branch_statements(
         statement.note.clone_from(&note);
         statement
     };
-    Ok(vec![
+    let history = histories
+        .map(|histories| {
+            history_statement(about, branch, (&rules_reading, rules), rulesets, histories)
+        })
+        .transpose()?;
+    let mut statements = vec![
         state(
             about,
             aspect::BRANCH_PROTECTION,
@@ -397,7 +497,135 @@ fn branch_statements(
         noted(aspect::REVIEW_POLICY, review, &[protection, rules]),
         noted(aspect::REQUIRED_CHECKS, checks, &[protection, rules]),
         bypass,
-    ])
+    ];
+    statements.extend(history);
+    Ok(statements)
+}
+
+/// what each ruleset that governs a branch was during the period, version by
+/// version. a history that could not be read is a gap on its entry.
+fn history_statement(
+    about: &str,
+    branch: &str,
+    (rules, rules_transcript): (&Reading, &Transcript),
+    rulesets: &BTreeMap<u64, &Transcript>,
+    histories: &Histories,
+) -> Result<Statement> {
+    let mut from = vec![rules_transcript];
+    if let Some(reason) = rules.gap_reason() {
+        let reading = Reading::gap(format!(
+            "{} could not be read ({reason})",
+            aspect::BRANCH_RULES
+        ));
+        return Ok(state(about, aspect::RULES_HISTORY, reading, &from));
+    }
+    let named = rules
+        .value()
+        .and_then(|rules| rules["rules"].as_array())
+        .into_iter()
+        .flatten()
+        .map(|rule| (rule["ruleset_id"].as_u64(), ruleset(rule)))
+        .collect::<BTreeMap<_, _>>();
+    let mut entries = Vec::new();
+    for (id, source) in named {
+        let history = match id {
+            None => Err("the rule does not name its ruleset".to_owned()),
+            Some(id) => ruleset_history(id, rulesets, histories, &mut from)?,
+        };
+        entries.push(match history {
+            Ok(history) => json!({ "source": source, "ruleset": id, "history": history }),
+            Err(reason) => json!({ "source": source, "ruleset": id, "gap": reason }),
+        });
+    }
+    let unread = entries
+        .iter()
+        .filter_map(|entry| Some((entry["source"].as_str()?, entry["gap"].as_str()?)))
+        .collect::<Vec<_>>();
+    if !entries.is_empty() && unread.len() == entries.len() {
+        let reasons = unread
+            .iter()
+            .map(|(source, reason)| format!("{source}: {reason}"))
+            .collect::<Vec<_>>();
+        let reading = Reading::gap(reasons.join("; "));
+        return Ok(state(about, aspect::RULES_HISTORY, reading, &from));
+    }
+    let note = (!unread.is_empty()).then(|| {
+        let sources = unread.iter().map(|(source, _)| *source).collect::<Vec<_>>();
+        format!("the history of {} is not known", sources.join(", "))
+    });
+    let mut statement = state(
+        about,
+        aspect::RULES_HISTORY,
+        Reading::recorded(json!({ "branch": branch, "rulesets": entries }))?,
+        &from,
+    );
+    statement.note = note;
+    Ok(statement)
+}
+
+/// one ruleset as it was by the start of the period and after each change
+/// in it, or why that is not known.
+fn ruleset_history<'a>(
+    id: u64,
+    rulesets: &BTreeMap<u64, &'a Transcript>,
+    histories: &Histories<'a>,
+    from: &mut Vec<&'a Transcript>,
+) -> Result<std::result::Result<Value, String>> {
+    let Some(ruleset) = rulesets.get(&id) else {
+        return Ok(Err("the ruleset was not read".into()));
+    };
+    from.push(ruleset);
+    if let Some(reason) = ruleset.contents.termination.gap() {
+        return Ok(Err(reason));
+    }
+    let Some(history) = histories.lists.get(&id) else {
+        return Ok(Err("its history was not read".into()));
+    };
+    from.push(history);
+    let needed = match needed_versions(history) {
+        Ok(needed) => needed,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let ruleset = single(ruleset)?;
+    if needed.before.is_none() {
+        let time = |time: Option<&str>| time.and_then(|time| parse_time(time).ok());
+        let Some(made) = time(ruleset["created_at"].as_str()) else {
+            return Ok(Err("the ruleset does not say when it was made".into()));
+        };
+        if time(history.parameter("from")).is_none_or(|start| made <= start) {
+            return Ok(Err(
+                "its history does not reach the start of the period".into()
+            ));
+        }
+    }
+    let mut versions = Vec::new();
+    for version in needed.before.iter().chain(&needed.changes) {
+        let Some(read) = histories.versions.get(&(id, *version)) else {
+            return Ok(Err(format!("version {version} was not read")));
+        };
+        from.push(read);
+        if let Some(reason) = read.contents.termination.gap() {
+            return Ok(Err(format!("version {version}: {reason}")));
+        }
+        let read = single(read)?;
+        let state = &read["state"];
+        versions.push(json!({
+            "version": version,
+            "updated_at": read["updated_at"],
+            "actor": read["actor"],
+            "target": state["target"],
+            "enforcement": state["enforcement"],
+            "conditions": state["conditions"],
+            "rules": state["rules"],
+        }));
+    }
+    let changes = versions.split_off(versions.len() - needed.changes.len());
+    Ok(Ok(json!({
+        "created_at": ruleset["created_at"],
+        "updated_at": ruleset["updated_at"],
+        "before": versions.pop(),
+        "changes": changes,
+    })))
 }
 
 /// who may go around each mechanism that governs a branch. a list github

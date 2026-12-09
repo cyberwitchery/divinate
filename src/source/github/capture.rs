@@ -27,6 +27,10 @@ pub const BRANCH_PROTECTION: &str = "github/branch-protection/v1";
 pub const BRANCH_RULES: &str = "github/branch-rules/v1";
 /// one ruleset that applies to a repository, with who may bypass it.
 pub const RULESET: &str = "github/ruleset/v1";
+/// the versions of one ruleset: when each was made, and by whom.
+pub const RULESET_HISTORY: &str = "github/ruleset-history/v1";
+/// one version of one ruleset: the ruleset as it was then.
+pub const RULESET_VERSION: &str = "github/ruleset-version/v1";
 /// one repository.
 pub const REPOSITORY: &str = "github/repository/v1";
 /// the issues and pull requests of one repository updated since a time.
@@ -185,6 +189,68 @@ fn branch_settings(
     Ok(())
 }
 
+/// the versions that tell what each ruleset read for a repository was during
+/// the period. a ruleset's history is read once per repository.
+fn ruleset_histories(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    period: &[(&str, &str); 2],
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let read = |transcripts: &[Transcript], id: &str| {
+        transcripts.iter().any(|transcript| {
+            transcript.contents.resource == RULESET_HISTORY
+                && transcript.contents.subject == subject
+                && transcript.parameter("ruleset") == Some(id)
+        })
+    };
+    let unread = transcripts
+        .iter()
+        .filter(|transcript| {
+            transcript.contents.resource == RULESET && transcript.contents.subject == subject
+        })
+        .filter_map(|ruleset| {
+            let id = ruleset.parameter("ruleset")?;
+            let (level, source) = super::facts::defined_by(ruleset)?;
+            let url = match level.as_str() {
+                "Repository" => format!("{base}/rulesets/{id}/history"),
+                "Organization" => format!(
+                    "{ORIGIN}/orgs/{}/rulesets/{id}/history",
+                    percent_encode(&source)
+                ),
+                _ => return None,
+            };
+            Some((id.to_owned(), url))
+        })
+        .filter(|(id, _)| !read(transcripts, id))
+        .collect::<Vec<_>>();
+    for (id, url) in unread {
+        let history = reader.read(
+            RULESET_HISTORY,
+            subject,
+            &[("ruleset", &id), period[0], period[1]],
+            format!("{url}?per_page=100"),
+        )?;
+        let needed = super::facts::needed_versions(&history).unwrap_or_default();
+        transcripts.push(history);
+        for version in needed
+            .before
+            .iter()
+            .chain(&needed.changes)
+            .map(u64::to_string)
+        {
+            transcripts.push(reader.read(
+                RULESET_VERSION,
+                subject,
+                &[("ruleset", &id), ("version", &version)],
+                format!("{url}/{version}"),
+            )?);
+        }
+    }
+    Ok(())
+}
+
 fn one_repository(
     reader: &mut Reader,
     owner: &str,
@@ -202,6 +268,7 @@ fn one_repository(
     // the settings of a branch, and every update of it in the period.
     let governed = |reader: &mut Reader, branch: &str, transcripts: &mut Vec<Transcript>| {
         branch_settings(reader, owner, repository, branch, transcripts)?;
+        ruleset_histories(reader, &subject, &base, &period, transcripts)?;
         let span = span(&reader.now()?, period[0].1)?;
         transcripts.push(reader.read(
             ACTIVITY,

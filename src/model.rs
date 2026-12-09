@@ -90,6 +90,8 @@ pub mod aspect {
     pub const REQUIRED_CHECKS: &str = "required checks";
     /// who may go around the rules of a branch, by the rule each list belongs to.
     pub const BYPASS_LIST: &str = "bypass list";
+    /// what each ruleset that governs a branch was during a period, version by version.
+    pub const RULES_HISTORY: &str = "rules history";
 
     /// the tickets opened under a scope during a period.
     pub const TICKETS: &str = "tickets";
@@ -121,7 +123,7 @@ pub mod aspect {
     pub const EVENTS: &str = "events";
 
     /// the order aspects are shown in under one entity.
-    pub const ORDER: [&str; 15] = [
+    pub const ORDER: [&str; 16] = [
         PROJECTS,
         PROJECT,
         REPOSITORIES,
@@ -137,6 +139,7 @@ pub mod aspect {
         REVIEW_POLICY,
         REQUIRED_CHECKS,
         BYPASS_LIST,
+        RULES_HISTORY,
     ];
 }
 
