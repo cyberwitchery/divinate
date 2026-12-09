@@ -329,14 +329,16 @@ branch was during the period, from the ruleset’s own history:
 
 `before` is the newest version made by the start of the period, and `null`
 only when the ruleset was made after the start. `changes` are the versions
-made in the period, oldest first. each version keeps who made it and the
-ruleset’s `target`, `enforcement`, `conditions`, and `rules` as github returns
-them. a history that couldn’t be read has a `gap` with the reason instead, and
-the statement a note that names it. so does a ruleset with no version listed
-by the start, unless its `created_at` is after the start: github keeps a
-limited history. when no history could be read, the whole statement is a gap.
-no step uses this statement yet: a merged change is still held to the policy
-read closest after its merge.
+made in the period that github still lists, oldest first. each version keeps
+who made it and the ruleset’s `target`, `enforcement`, `conditions`, and
+`rules` as github returns them. a history that couldn’t be read has a `gap`
+with the reason instead, and the statement a note that names it. github keeps
+a limited history, so a ruleset with no version listed by the start has a
+`gap` too, unless its `created_at` is after the start. for a ruleset made in
+the period, github may no longer list its first versions: from its
+`created_at` to its first change, what it was is not known. when no history
+could be read, the whole statement is a gap. no step uses this statement yet:
+a merged change is still held to the policy read closest after its merge.
 
 ### relations
 
