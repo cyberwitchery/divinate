@@ -46,8 +46,8 @@ each of those items.
 
 | key | meaning |
 |---|---|
-| `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert), or `release` |
-| `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high` |
+| `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert), `release`, or `deployment` |
+| `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high`. for a deployment, it is its environment, such as `production` |
 | `when` | `opened` picks the items opened in the period, which is the default. `merged` picks the pull requests merged in it |
 | `into` | only pull requests into this branch. give a branch name, or `default branch` for the default branch of each repository |
 | `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**` |
@@ -299,6 +299,70 @@ what the provenance claims; its signature isn’t checked.
 
 a release also has one event, `published`, so `event: published` with `by:
 [alice, bob]` checks that only certain people cut releases.
+
+### deployments
+
+every deployment to production was approved by someone other than whoever
+deployed it:
+
+```yaml
+process: approved deployments
+items:
+  kind: deployment
+  label: production
+steps:
+  - name: approved by someone else
+    event: approval
+    by: someone else
+```
+
+a deployment has two kinds of event: `deployed`, when it was created and by
+whom, and `approval`, one per review of the run that made it that approved its
+environment, by the reviewer. a rejected or pending review is not an approval,
+and nor is a review for another environment. `by: someone else` leaves out an
+approval by whoever created the deployment.
+
+| platform | what it reads |
+|---|---|
+| github | each deployment created in the period, its statuses, and the reviews of the run its statuses name |
+| gitlab | not read |
+| azure devops | not read |
+
+the outcomes:
+
+- **kept** when there is such an approval.
+- **broken** when there isn’t. a deployment is over once it is made, so a
+  missing approval is broken, not pending.
+- **cannot tell** when no status names a run, the statuses name something that
+  isn’t a github actions run of the repository, the statuses or the run’s
+  reviews couldn’t be read, or the platform doesn’t read deployments.
+
+github doesn’t say when a review was given. so a step that puts an approval
+in time, with `within`, `before`, or `after`, is `cannot tell` for a
+deployment that has one, and an approval only counts when the step doesn’t
+ask when.
+
+on cyberwitchery/alembic-sot-plugins, from 2026-09-01, one run per release
+made one deployment to each of three environments, and none of the
+environments asks for a review, so nothing approved them:
+
+```console
+$ cat deployments.yaml
+process: approved deployments
+items:
+  kind: deployment
+  label: pypi-netbox-alembic
+steps:
+  - name: approved by someone else
+    event: approval
+    by: someone else
+$ divinate check deployments.yaml
+item                                                                                   approved by someone else
+github:cyberwitchery/alembic-sot-plugins deployment 6735549168 to pypi-netbox-alembic  broken
+github:cyberwitchery/alembic-sot-plugins deployment 6744426877 to pypi-netbox-alembic  broken
+github:cyberwitchery/alembic-sot-plugins deployment 7329790125 to pypi-netbox-alembic  broken
+github:cyberwitchery/alembic-sot-plugins deployment 8311710300 to pypi-netbox-alembic  broken
+```
 
 ### findings
 

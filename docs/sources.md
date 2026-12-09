@@ -82,6 +82,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | attestations of attached files | artifact attestations | not read | not read |
 | the commit a release was made from | the release’s tag, and a comparison with each branch read | not read | not read |
 | the run that built an attached file | the workflow run the file’s provenance names | not read | not read |
+| deployments | deployments, their statuses, and the reviews of the run that made each one | not read | not read |
 | findings | code scanning, dependabot, and secret scanning alerts | | |
 
 ## github
@@ -136,10 +137,22 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   `/attempts/{attempt}`, divinate reads that run, or that attempt of it, once
   however many files name it. a run in another repository is read the same
   way. an invocation id of any other shape isn’t read.
+- **deployments.** divinate reads every page of the repository’s
+  deployments, and the statuses of each one created in the period. when a
+  status’s log link is
+  `https://github.com/{owner}/{repository}/actions/runs/{id}` of the same
+  repository, with or without `/job/{job}` or `/attempts/{attempt}`, divinate
+  reads the reviews of that run, once however many deployments name it, and
+  keeps those for the deployment’s environment. a link of any other shape
+  isn’t read. github drops the earlier statuses of a deployment a later one
+  superseded and lists only `inactive`, so whether it succeeded isn’t known.
+  github doesn’t say when a review was given.
 - **how long it takes.** expect about five requests per pull request in the
   period, one per file attached to a release in it, and for each release one
   for its tag, one per annotated tag, one per branch read, and one per
-  distinct run its files’ provenance names, usually one.
+  distinct run its files’ provenance names, usually one. deployments take one
+  request per hundred, one per deployment in the period, and one per distinct
+  run their statuses name.
 
 ## gitlab
 

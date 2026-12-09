@@ -416,7 +416,7 @@ fn pull_details<'a>(
                 events.push(Happened {
                     kind,
                     id,
-                    at,
+                    at: Some(at),
                     actor: by,
                     name: None,
                 });
@@ -436,7 +436,7 @@ fn pull_details<'a>(
             events.push(Happened {
                 kind: event::COMMENT,
                 id: format!("{id}/comment/{comment_id}"),
-                at,
+                at: Some(at),
                 actor: actor(&comment["author"]),
                 name: None,
             });
@@ -589,7 +589,7 @@ impl<'a> Read<'a> {
                 events.push(Happened {
                     kind,
                     id: format!("work-item/{id}/revision/{number}/{kind}"),
-                    at: at.clone(),
+                    at: Some(at.clone()),
                     actor: actor(&field(revision, "System.ChangedBy")),
                     name: None,
                 });

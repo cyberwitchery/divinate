@@ -71,6 +71,7 @@ fn repository(versions: &[(u64, &str)]) -> Responses {
     );
     for path in [
         "releases?per_page=100",
+        "deployments?per_page=100",
         "code-scanning/alerts?state=all&per_page=100",
         "dependabot/alerts?per_page=100",
         "secret-scanning/alerts?per_page=100",

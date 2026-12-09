@@ -212,6 +212,10 @@ fn repository(approver: u64) -> BTreeMap<String, (u16, String)> {
 
 /// what github says happened to the default branch, and what its scanners found.
 fn updated_and_scanned(responses: &mut BTreeMap<String, (u16, String)>) {
+    responses.insert(
+        format!("{API}/deployments?per_page=100"),
+        (200, "[]".to_owned()),
+    );
     // one release in the period with a bill of materials, one draft, and one
     // published before the period.
     let release = |id: u64, tag: &str, draft: bool, at: &str, assets: &str| {
@@ -2791,4 +2795,385 @@ fn several_definitions_are_checked_in_one_run() {
     assert_eq!(json.as_array().unwrap().len(), 2);
     let (_, summary) = divinate(&state, &["check", &tickets, &mapped, "--all"]);
     assert!(summary.contains("security tickets\n") && summary.contains("reviewed changes\n"));
+}
+
+fn deployment(id: u64, environment: &str, at: &str) -> String {
+    format!(
+        r#"{{"id":{id},"sha":"{RELEASED}","ref":"v{id}","task":"deploy","environment":"{environment}","created_at":"{at}","creator":{}}}"#,
+        user(1)
+    )
+}
+
+fn status(id: u64, state: &str, at: &str, link: &str) -> String {
+    format!(
+        r#"{{"id":{id},"state":"{state}","created_at":"{at}","creator":{},"log_url":"{link}","target_url":"{link}"}}"#,
+        user(1)
+    )
+}
+
+fn review(state: &str, by: u64, environment: &str) -> String {
+    format!(
+        r#"{{"environments":[{{"id":1,"name":"{environment}"}}],"state":"{state}","user":{},"comment":"{state} by {by}"}}"#,
+        user(by)
+    )
+}
+
+const RUNS: &str = "https://github.com/example/service/actions/runs";
+
+fn page(items: &[String]) -> (u16, String) {
+    (200, format!("[{}]", items.join(",")))
+}
+
+fn denied() -> (u16, String) {
+    (
+        403,
+        r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+    )
+}
+
+fn statuses(id: u64, statuses: &[String]) -> (String, (u16, String)) {
+    (
+        format!("{API}/deployments/{id}/statuses?per_page=100"),
+        page(statuses),
+    )
+}
+
+/// deployments of the period on two pages, newest first, and one before it.
+fn listed() -> BTreeMap<String, (u16, String)> {
+    let mut responses = repository(3);
+    responses.insert(
+        format!("{API}/deployments?per_page=100"),
+        page(&[
+            deployment(11, "production", "2026-03-20T10:00:00Z"),
+            deployment(20, "production", "2026-03-16T10:00:00Z"),
+            deployment(19, "production", "2026-03-15T10:00:00Z"),
+            deployment(12, "production", "2026-03-10T10:00:00Z"),
+            deployment(13, "staging", "2026-03-05T10:00:00Z"),
+            deployment(14, "production", "2026-03-04T10:00:00Z"),
+            deployment(15, "production", "2026-03-03T10:00:00Z"),
+            deployment(16, "production", "2026-03-02T10:00:00Z"),
+            deployment(17, "production", "2026-03-01T10:00:00Z"),
+        ]),
+    );
+    responses.insert(
+        format!("{API}/deployments?per_page=100&page=2"),
+        page(&[
+            deployment(18, "production", "2026-01-02T10:00:00Z"),
+            deployment(10, "production", "2025-12-31T10:00:00Z"),
+        ]),
+    );
+    responses
+}
+
+/// `listed`, with the statuses of each deployment of the period and the
+/// reviews of each run they name.
+fn deployed() -> BTreeMap<String, (u16, String)> {
+    let mut responses = listed();
+    for (url, answer) in [
+        statuses(
+            11,
+            &[
+                status(
+                    3,
+                    "success",
+                    "2026-03-20T10:05:00Z",
+                    &format!("{RUNS}/501/job/9"),
+                ),
+                status(
+                    2,
+                    "in_progress",
+                    "2026-03-20T10:01:00Z",
+                    &format!("{RUNS}/501/job/9"),
+                ),
+            ],
+        ),
+        statuses(
+            20,
+            &[
+                status(
+                    12,
+                    "success",
+                    "2026-03-16T10:05:00Z",
+                    &format!("{RUNS}/505"),
+                ),
+                status(
+                    11,
+                    "in_progress",
+                    "2026-03-16T10:01:00Z",
+                    &format!("{RUNS}/506"),
+                ),
+            ],
+        ),
+        statuses(
+            19,
+            &[status(
+                4,
+                "success",
+                "2026-03-15T10:05:00Z",
+                &format!("{RUNS}/504"),
+            )],
+        ),
+        statuses(
+            12,
+            &[
+                status(
+                    6,
+                    "inactive",
+                    "2026-03-20T10:05:00Z",
+                    &format!("{RUNS}/502/attempts/2"),
+                ),
+                status(
+                    5,
+                    "success",
+                    "2026-03-10T10:05:00Z",
+                    &format!("{RUNS}/502/attempts/2"),
+                ),
+            ],
+        ),
+        statuses(
+            13,
+            &[status(
+                7,
+                "failure",
+                "2026-03-05T10:05:00Z",
+                &format!("{RUNS}/501"),
+            )],
+        ),
+        statuses(
+            15,
+            &[status(
+                8,
+                "in_progress",
+                "2026-03-03T10:05:00Z",
+                "https://github.com/other/repo/actions/runs/7",
+            )],
+        ),
+        statuses(16, &[status(9, "success", "2026-03-02T10:05:00Z", "")]),
+        statuses(
+            17,
+            &[status(
+                10,
+                "success",
+                "2026-03-01T10:05:00Z",
+                &format!("{RUNS}/503"),
+            )],
+        ),
+        statuses(18, &[]),
+    ] {
+        responses.insert(url, answer);
+    }
+    responses.insert(
+        format!("{API}/deployments/14/statuses?per_page=100"),
+        denied(),
+    );
+    runs_reviewed(&mut responses);
+    responses
+}
+
+/// the reviews of the runs the statuses of `deployed` name.
+fn runs_reviewed(responses: &mut BTreeMap<String, (u16, String)>) {
+    let approvals = |run: u64, reviews: &[String]| {
+        (format!("{API}/actions/runs/{run}/approvals"), page(reviews))
+    };
+    for (url, answer) in [
+        approvals(
+            501,
+            &[
+                review("approved", 2, "production"),
+                review("rejected", 4, "production"),
+                review("pending", 5, "production"),
+                review("approved", 3, "staging"),
+            ],
+        ),
+        approvals(502, &[review("approved", 1, "production")]),
+        approvals(
+            504,
+            &[
+                review("rejected", 2, "production"),
+                review("pending", 3, "production"),
+            ],
+        ),
+        approvals(505, &[]),
+        approvals(506, &[]),
+    ] {
+        responses.insert(url, answer);
+    }
+    responses.insert(format!("{API}/actions/runs/503/approvals"), denied());
+}
+
+fn collect_deployed() -> (Collection, Vec<divinate::transcript::Transcript>) {
+    let responses = deployed();
+    let listing = format!("{API}/deployments?per_page=100");
+    common::collect("github:example/service", FROM, NOW, |url| {
+        let (status, mut headers, body) = common::answer(responses.get(url), url);
+        if url == listing {
+            headers.insert("link".into(), format!("<{listing}&page=2>; rel=\"next\""));
+        }
+        (status, headers, body)
+    })
+}
+
+#[test]
+fn each_deployment_of_the_period_is_read_with_its_statuses_run_and_reviews() {
+    let (collection, transcripts) = collect_deployed();
+    let deployments = collection
+        .statement_about("github:example/service", "deployments")
+        .unwrap();
+    assert_eq!(
+        deployments.reading.value().unwrap()["members"],
+        serde_json::json!([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            .map(|id| format!("github.com/deployment/{id}")))
+    );
+    let statement = |id: u64| {
+        collection
+            .contents
+            .derived
+            .statement(&format!("github.com/deployment/{id}"), "deployment")
+    };
+    let value = |id: u64| statement(id).unwrap().reading.value().unwrap().clone();
+    assert_eq!(
+        value(11),
+        serde_json::json!({
+            "id": 11, "environment": "production", "labels": ["production"],
+            "sha": RELEASED, "ref": "v11", "task": "deploy",
+            "created_at": "2026-03-20T10:00:00Z", "creator": "user1",
+            "statuses": [
+                {"state": "in_progress", "created_at": "2026-03-20T10:01:00Z", "creator": "user1"},
+                {"state": "success", "created_at": "2026-03-20T10:05:00Z", "creator": "user1"},
+            ],
+            "run": {"repository": "example/service", "id": 501},
+            "reviews": [
+                {"state": "approved", "user": "user2", "comment": "approved by 2"},
+                {"state": "rejected", "user": "user4", "comment": "rejected by 4"},
+                {"state": "pending", "user": "user5", "comment": "pending by 5"},
+            ],
+        })
+    );
+    let states = |id: u64| value(id)["statuses"].clone();
+    assert_eq!(
+        states(12),
+        serde_json::json!([
+            {"state": "success", "created_at": "2026-03-10T10:05:00Z", "creator": "user1"},
+            {"state": "inactive", "created_at": "2026-03-20T10:05:00Z", "creator": "user1"},
+        ])
+    );
+    assert_eq!(value(12)["run"]["id"], 502);
+    assert_eq!(
+        value(13)["reviews"],
+        serde_json::json!([{"state": "approved", "user": "user3", "comment": "approved by 3"}])
+    );
+    assert_eq!(value(19)["reviews"][0]["state"], "rejected");
+    assert_eq!(value(20)["run"]["runs"], serde_json::json!([505, 506]));
+    assert_eq!(
+        value(20)["run"]["gap"],
+        "its statuses name more than one run"
+    );
+    let gap = |id: u64, part: &str| {
+        value(id)[part]["gap"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(gap(14, "statuses").starts_with("its statuses could not be read"));
+    assert_eq!(
+        gap(14, "run"),
+        "no run is known: its statuses could not be read"
+    );
+    assert_eq!(gap(14, "reviews"), "no run is known");
+    assert_eq!(
+        value(15)["run"]["link"],
+        "https://github.com/other/repo/actions/runs/7"
+    );
+    assert_eq!(
+        gap(15, "run"),
+        "its statuses name a link that is not a github actions run of example/service divinate reads"
+    );
+    assert_eq!(gap(16, "run"), "no status names a run");
+    assert_eq!(gap(18, "run"), "no status names a run");
+    assert!(gap(17, "reviews").starts_with("the run's reviews could not be read"));
+    assert!(statement(10).is_none());
+    let approvals_of_501 = transcripts
+        .iter()
+        .filter(|transcript| {
+            transcript.contents.resource == "github/run-approvals/v1"
+                && transcript.parameter("run") == Some("501")
+        })
+        .count();
+    assert_eq!(approvals_of_501, 1);
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+#[test]
+fn a_deployment_is_approved_by_a_review_of_its_run_for_its_environment() {
+    let (collection, _) = collect_deployed();
+    let text = |label: &str| {
+        format!("process: deployments\nitems:\n  kind: deployment\n  label: {label}\nsteps:\n  - name: approved\n    event: approval\n  - name: approved by someone else\n    event: approval\n    by: someone else\n  - name: approved before it was made\n    event: approval\n    before: deployed\n  - name: approved within a day\n    event: approval\n    within: 1d\n")
+    };
+    let report = checked_with(&text("production"), &collection);
+    let found = report
+        .rows
+        .iter()
+        .map(|row| {
+            let id = row.item.split(' ').nth(2).unwrap().to_owned();
+            (id, row.outcomes.clone())
+        })
+        .collect::<Vec<_>>();
+    let unknown = |id: u64, reason: &str| {
+        Outcome::CannotTell(format!(
+            "whether github:example/service deployment {id} to production had a approval could not be read ({reason})"
+        ))
+    };
+    let untimed = |id: u64| {
+        Outcome::CannotTell(format!(
+            "the source does not say when each approval of github:example/service deployment {id} to production was given"
+        ))
+    };
+    let expected = [
+        (11, vec![Outcome::Kept, Outcome::Kept, untimed(11), untimed(11)]),
+        (
+            12,
+            vec![
+                Outcome::Kept,
+                Outcome::Broken("deployed without approval by someone else".into()),
+                untimed(12),
+                untimed(12),
+            ],
+        ),
+        (14, vec![unknown(14, "no run is known"); 4]),
+        (15, vec![unknown(15, "no run is known"); 4]),
+        (16, vec![unknown(16, "no run is known"); 4]),
+        (17, vec![unknown(17, "the run's reviews could not be read: permission denied: HTTP 403: Resource not accessible by integration"); 4]),
+        (18, vec![unknown(18, "no run is known"); 4]),
+        (
+            19,
+            vec![
+                Outcome::Broken("deployed without approval".into()),
+                Outcome::Broken("deployed without approval by someone else".into()),
+                Outcome::Broken("deployed without approval before it".into()),
+                Outcome::CannotTell(
+                    "github:example/service deployment 19 to production has no recorded opening time"
+                        .into(),
+                ),
+            ],
+        ),
+        (20, vec![unknown(20, "no run is known"); 4]),
+    ]
+    .map(|(id, outcomes)| (id.to_string(), outcomes));
+    assert_eq!(found, expected);
+    let measured = checked_with(
+        &format!(
+            "{}measures:\n  - name: time to approval\n    from: deployed\n    to: approval\n",
+            text("production")
+        ),
+        &collection,
+    );
+    assert_eq!(measured.measures[0].value, None);
+    let staging = checked_with(&text("staging"), &collection);
+    assert_eq!(staging.rows.len(), 1);
+    assert_eq!(
+        labels(&staging.rows[0]),
+        ["kept", "kept", "cannot tell", "cannot tell"]
+    );
 }

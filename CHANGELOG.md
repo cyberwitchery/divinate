@@ -55,5 +55,9 @@ no verdicts.
 - on github, read the workflow run that built each file attached to a
   release, as its provenance attestation names it, and let a step ask whether
   those runs succeeded with `build: succeeded`
+- on github, read each deployment created in the period with its statuses,
+  the run that made it, and that run's reviews for its environment, and let a
+  process pick deployments with `kind: deployment` and ask for an approval of
+  one with `event: approval`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

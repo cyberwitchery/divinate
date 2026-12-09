@@ -94,7 +94,7 @@ impl Run {
 
 /// whether a name is a github account's: letters, digits, and hyphens, not
 /// starting with a hyphen.
-fn login(name: &str) -> bool {
+pub(super) fn login(name: &str) -> bool {
     (1..=39).contains(&name.len())
         && !name.starts_with('-')
         && name
@@ -104,7 +104,7 @@ fn login(name: &str) -> bool {
 
 /// whether a name is a github repository's: letters, digits, `.`, `-`, and
 /// `_`, other than `.` and `..`.
-fn repository_name(name: &str) -> bool {
+pub(super) fn repository_name(name: &str) -> bool {
     (1..=100).contains(&name.len())
         && name != "."
         && name != ".."
@@ -114,7 +114,7 @@ fn repository_name(name: &str) -> bool {
 }
 
 /// a positive decimal number without leading zeros.
-fn number(text: &str) -> Option<u64> {
+pub(super) fn number(text: &str) -> Option<u64> {
     if text.is_empty() || text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
