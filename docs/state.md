@@ -332,11 +332,11 @@ only when the ruleset was made after the start. `changes` are the versions
 made in the period, oldest first. each version keeps who made it and the
 ruleset’s `target`, `enforcement`, `conditions`, and `rules` as github returns
 them. a history that couldn’t be read has a `gap` with the reason instead, and
-the statement a note that names it. so does a ruleset made by the start whose
-history github no longer lists that far back, or one that doesn’t say when it
-was made. when no history could be read, the whole statement is a
-gap. no step uses this statement yet: a merged change is still held to the
-policy read closest after its merge.
+the statement a note that names it. so does a ruleset with no version listed
+by the start, unless its `created_at` is after the start: github keeps a
+limited history. when no history could be read, the whole statement is a gap.
+no step uses this statement yet: a merged change is still held to the policy
+read closest after its merge.
 
 ### relations
 
