@@ -110,6 +110,7 @@ pub fn needed_versions(history: &Transcript) -> std::result::Result<Needed, Stri
         }
     }
     versions.sort_unstable();
+    versions.dedup();
     let start = versions.partition_point(|(made, _)| *made <= from);
     let end = versions
         .partition_point(|(made, _)| *made <= until)
@@ -612,6 +613,7 @@ fn ruleset_history<'a>(
             "version": version,
             "updated_at": read["updated_at"],
             "actor": read["actor"],
+            "target": state["target"],
             "enforcement": state["enforcement"],
             "conditions": state["conditions"],
             "rules": state["rules"],

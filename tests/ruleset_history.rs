@@ -184,6 +184,7 @@ fn each_version_of_the_period_and_the_one_before_it_is_read_and_recorded() {
         })
         .collect::<Vec<_>>();
     assert_eq!(made, [(3, "User"), (4, "User")]);
+    assert_eq!(changes[0]["target"], "branch");
     assert_eq!(
         changes[1]["rules"][0]["parameters"]["required_approving_review_count"],
         1
@@ -407,4 +408,28 @@ fn a_ruleset_that_does_not_say_when_it_was_made_is_a_gap_without_a_version_by_th
             "made {made:?}"
         );
     }
+}
+
+#[test]
+fn a_version_listed_on_two_pages_is_recorded_once() {
+    let mut responses = repository(&[(3, "2026-02-10T09:00:00Z"), (2, "2025-12-01T09:00:00Z")]);
+    let first = format!("{API}/rulesets/25620041/history?per_page=100");
+    let second = format!("{first}&page=2");
+    let moved = responses.remove(&first).unwrap();
+    responses.insert(second.clone(), moved);
+    let newest = r#"[{"version_id":4,"actor":{"id":5,"type":"User"},"updated_at":"2026-03-26T09:00:00Z"},{"version_id":3,"actor":{"id":5,"type":"User"},"updated_at":"2026-02-10T09:00:00Z"}]"#;
+    let pages = BTreeMap::from([(first, (second, newest.to_owned()))]);
+    version(&mut responses, 2, "2025-12-01T09:00:00Z", "active", 2);
+    version(&mut responses, 3, "2026-02-10T09:00:00Z", "active", 2);
+    version(&mut responses, 4, "2026-03-26T09:00:00Z", "active", 1);
+    let statement = history(&collect(&responses, &pages).0).clone();
+    assert!(summary(&statement).starts_with("ruleset 25620041 changed 2 times;"));
+    let changes = &read(&statement)["rulesets"][0]["history"]["changes"];
+    let versions = changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["version"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(versions, [3, 4]);
 }
