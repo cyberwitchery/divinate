@@ -170,6 +170,7 @@ fn each_version_of_the_period_and_the_one_before_it_is_read_and_recorded() {
     let rulesets = read(statement)["rulesets"].as_array().unwrap();
     let ours = &rulesets[0]["history"];
     assert_eq!(ours["created_at"], "2025-09-01T10:00:00.000+02:00");
+    assert_eq!(ours["updated_at"], "2026-03-26T10:00:00.000+01:00");
     assert_eq!(ours["before"]["version"], 2);
     assert_eq!(ours["before"]["enforcement"], "disabled");
     let changes = ours["changes"].as_array().unwrap();
@@ -200,6 +201,8 @@ fn each_version_of_the_period_and_the_one_before_it_is_read_and_recorded() {
     record::store(state.path(), &collection, &transcripts).unwrap();
     let report = verify::verify(state.path()).unwrap();
     assert_eq!(report.collections, 1);
+    // the rules, both rulesets, both histories, and the three versions read.
+    assert_eq!(statement.transcripts.len(), 8);
 }
 
 #[test]
@@ -277,6 +280,79 @@ fn only_a_readable_repository_or_organisation_ruleset_has_its_history_read() {
     assert_eq!(
         history(&collection).reading.gap_reason(),
         Some("ruleset 25620041: permission denied: HTTP 403: Resource not accessible by integration; organisation ruleset 26609762: its history was not read")
+    );
+}
+
+#[test]
+fn twenty_versions_are_read_and_the_one_before_the_period_counts_toward_them() {
+    let mut made = vec![(1, "2025-12-01T09:00:00Z".to_owned())];
+    made.extend((2..=20).map(|id| (id, format!("2026-02-{id:02}T09:00:00Z"))));
+    let mut listed = made
+        .iter()
+        .map(|(id, at)| (*id, at.as_str()))
+        .collect::<Vec<_>>();
+    let mut responses = repository(&listed);
+    for (id, at) in &made {
+        version(&mut responses, *id, at, "active", 1);
+    }
+    let statement = history(&collect(&responses, &BTreeMap::new()).0).clone();
+    let ours = &read(&statement)["rulesets"][0]["history"];
+    assert_eq!(ours["before"]["version"], 1);
+    assert_eq!(ours["changes"].as_array().unwrap().len(), 19);
+
+    listed.push((21, "2026-02-21T09:00:00Z"));
+    let statement = history(&collect(&repository(&listed), &BTreeMap::new()).0).clone();
+    assert!(statement
+        .reading
+        .gap_reason()
+        .unwrap()
+        .starts_with("ruleset 25620041: 21 versions are needed"));
+}
+
+#[test]
+fn a_version_made_after_the_period_is_neither_read_nor_recorded() {
+    let mut responses = repository(&[
+        (3, "2026-03-28T00:00:00Z"),
+        (2, NOW),
+        (1, "2025-09-01T08:00:00Z"),
+    ]);
+    version(&mut responses, 1, "2025-09-01T08:00:00Z", "active", 1);
+    version(&mut responses, 2, NOW, "active", 2);
+    let statement = history(&collect(&responses, &BTreeMap::new()).0).clone();
+    let changes = &read(&statement)["rulesets"][0]["history"]["changes"];
+    assert_eq!(changes.as_array().unwrap().len(), 1);
+    assert_eq!(changes[0]["version"], 2);
+    assert_eq!(changes[0]["updated_at"], NOW);
+}
+
+#[test]
+fn rules_that_cannot_be_read_make_the_history_a_gap() {
+    let mut responses = repository(&[]);
+    responses.insert(
+        format!("{API}/rules/branches/main?per_page=100"),
+        (403, DENIED.to_owned()),
+    );
+    let statement = history(&collect(&responses, &BTreeMap::new()).0).clone();
+    assert_eq!(
+        statement.reading.gap_reason(),
+        Some("branch rules could not be read (permission denied: HTTP 403: Resource not accessible by integration)")
+    );
+}
+
+#[test]
+fn a_version_that_does_not_say_when_it_was_made_leaves_its_ruleset_unknown() {
+    let mut responses = repository(&[]);
+    responses.insert(
+        format!("{API}/rulesets/25620041/history?per_page=100"),
+        (
+            200,
+            r#"[{"version_id":2,"actor":{"id":5,"type":"User"}},{"version_id":1,"actor":{"id":5,"type":"User"},"updated_at":"2025-09-01T08:00:00Z"}]"#.to_owned(),
+        ),
+    );
+    let statement = history(&collect(&responses, &BTreeMap::new()).0).clone();
+    assert_eq!(
+        statement.reading.gap_reason(),
+        Some("ruleset 25620041: a version does not say when it was made; organisation ruleset 26609762: permission denied: HTTP 403: Resource not accessible by integration")
     );
 }
 
