@@ -16,7 +16,8 @@ no verdicts.
 - on github, read the history of each ruleset that governs a branch of a
   repository: what it was before the period, and each change to it in the
   period with who made it. without a token that may administer the ruleset,
-  it is a gap with the reason
+  or when github's history doesn't reach back to the start of the period, it
+  is a gap with the reason
 - record every statement as a value or as a gap with its reason, and keep every
   source response as a transcript addressed by its digest
 - `collect`, `show`, and `ledger` to add to the record and read it

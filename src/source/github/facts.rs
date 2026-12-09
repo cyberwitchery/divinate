@@ -585,6 +585,18 @@ fn ruleset_history<'a>(
         Ok(needed) => needed,
         Err(reason) => return Ok(Err(reason)),
     };
+    let ruleset = single(ruleset)?;
+    if needed.before.is_none() {
+        let time = |time: Option<&str>| time.and_then(|time| parse_time(time).ok());
+        let Some(made) = time(ruleset["created_at"].as_str()) else {
+            return Ok(Err("the ruleset does not say when it was made".into()));
+        };
+        if time(history.parameter("from")).is_none_or(|start| made <= start) {
+            return Ok(Err(
+                "its history does not reach the start of the period".into()
+            ));
+        }
+    }
     let mut versions = Vec::new();
     for version in needed.before.iter().chain(&needed.changes) {
         let Some(read) = histories.versions.get(&(id, *version)) else {
@@ -606,7 +618,6 @@ fn ruleset_history<'a>(
         }));
     }
     let changes = versions.split_off(versions.len() - needed.changes.len());
-    let ruleset = single(ruleset)?;
     Ok(Ok(json!({
         "created_at": ruleset["created_at"],
         "updated_at": ruleset["updated_at"],

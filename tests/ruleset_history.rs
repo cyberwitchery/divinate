@@ -279,3 +279,56 @@ fn only_a_readable_repository_or_organisation_ruleset_has_its_history_read() {
         Some("ruleset 25620041: permission denied: HTTP 403: Resource not accessible by integration; organisation ruleset 26609762: its history was not read")
     );
 }
+
+/// main's repository ruleset, made at `made`, has one version listed: in the period.
+fn made_at(made: Option<&str>) -> Responses {
+    let mut responses = repository(&[(3, "2026-02-10T09:00:00Z")]);
+    version(&mut responses, 3, "2026-02-10T09:00:00Z", "active", 2);
+    let made = made.map_or(String::new(), |at| format!(r#""created_at":"{at}","#));
+    let body = ruleset(25_620_041, "Repository", "example/service")
+        .replace(r#""created_at":"2025-09-01T10:00:00.000+02:00","#, &made);
+    responses.insert(format!("{API}/rulesets/25620041"), (200, body));
+    responses
+}
+
+#[test]
+fn a_ruleset_made_by_the_start_with_no_version_listed_by_it_is_a_gap() {
+    for made in [
+        "2025-09-01T10:00:00.000+02:00",
+        "2026-01-01T01:00:00.000+01:00",
+    ] {
+        let (collection, transcripts) = collect(&made_at(Some(made)), &BTreeMap::new());
+        assert_eq!(
+            history(&collection).reading.gap_reason(),
+            Some("ruleset 25620041: its history does not reach the start of the period; organisation ruleset 26609762: permission denied: HTTP 403: Resource not accessible by integration"),
+            "made {made}"
+        );
+        let state = tempfile::tempdir().unwrap();
+        record::store(state.path(), &collection, &transcripts).unwrap();
+        verify::verify(state.path()).unwrap();
+    }
+
+    let statement = history(
+        &collect(
+            &made_at(Some("2026-02-10T10:00:00.000+01:00")),
+            &BTreeMap::new(),
+        )
+        .0,
+    )
+    .clone();
+    let ours = &read(&statement)["rulesets"][0]["history"];
+    assert!(ours["before"].is_null());
+    assert_eq!(ours["changes"][0]["version"], 3);
+}
+
+#[test]
+fn a_ruleset_that_does_not_say_when_it_was_made_is_a_gap_without_a_version_by_the_start() {
+    for made in [None, Some("yesterday")] {
+        let statement = history(&collect(&made_at(made), &BTreeMap::new()).0).clone();
+        assert_eq!(
+            statement.reading.gap_reason(),
+            Some("ruleset 25620041: the ruleset does not say when it was made; organisation ruleset 26609762: permission denied: HTTP 403: Resource not accessible by integration"),
+            "made {made:?}"
+        );
+    }
+}
