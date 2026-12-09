@@ -18,6 +18,8 @@ no verdicts.
   period with who made it. without a token that may administer the ruleset,
   or when github's history doesn't reach back to the start of the period, it
   is a gap with the reason
+- `show` says a ruleset was made after the start of the period, with how many
+  of its versions github still lists, not that it is unchanged or changed
 - record every statement as a value or as a gap with its reason, and keep every
   source response as a transcript addressed by its digest
 - `collect`, `show`, and `ledger` to add to the record and read it
