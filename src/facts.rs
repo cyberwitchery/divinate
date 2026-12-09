@@ -123,7 +123,13 @@ fn history_summary(value: &Value) -> String {
         if ruleset.get("gap").is_some() {
             return format!("{source} not read");
         }
-        match items(&ruleset["history"], "changes").len() {
+        let history = &ruleset["history"];
+        let changes = items(history, "changes").len();
+        if history["before"].is_null() {
+            let listed = population_summary("version", changes);
+            return format!("{source} made after the start, {listed} listed");
+        }
+        match changes {
             0 => format!("{source} unchanged"),
             1 => format!("{source} changed once"),
             changes => format!("{source} changed {changes} times"),
@@ -300,5 +306,29 @@ mod tests {
             summary(&repository),
             "public, default branch main, archived"
         );
+    }
+
+    #[test]
+    fn a_ruleset_with_no_version_before_the_period_is_summarised_as_made_after_its_start() {
+        let version = json!({"version": 1});
+        for (before, listed, expected) in [
+            (
+                None,
+                0,
+                "ruleset 7 made after the start, no versions listed",
+            ),
+            (None, 1, "ruleset 7 made after the start, 1 version listed"),
+            (None, 2, "ruleset 7 made after the start, 2 versions listed"),
+            (Some(&version), 0, "ruleset 7 unchanged"),
+            (Some(&version), 1, "ruleset 7 changed once"),
+            (Some(&version), 2, "ruleset 7 changed 2 times"),
+        ] {
+            let changes = vec![version.clone(); listed];
+            let history = recorded(
+                aspect::RULES_HISTORY,
+                json!({"rulesets": [{"source": "ruleset 7", "history": {"before": before, "changes": changes}}]}),
+            );
+            assert_eq!(summary(&history), expected, "{before:?}, {listed} listed");
+        }
     }
 }
