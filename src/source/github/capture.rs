@@ -49,6 +49,12 @@ pub const ATTESTATIONS: &str = "github/attestations/v1";
 pub const WORKFLOW_RUN: &str = "github/workflow-run/v1";
 /// the git reference of the tag one release was made from.
 pub const TAG: &str = "github/tag/v1";
+/// the deployments of a repository, newest first.
+pub const DEPLOYMENTS: &str = "github/deployments/v1";
+/// the statuses of one deployment.
+pub const DEPLOYMENT_STATUSES: &str = "github/deployment-statuses/v1";
+/// the reviews of one workflow run's deployments, by environment.
+pub const RUN_APPROVALS: &str = "github/run-approvals/v1";
 /// one annotated tag, which names the object its tag points to.
 pub const ANNOTATED_TAG: &str = "github/annotated-tag/v1";
 /// how one commit stands to one branch: whether the branch's history holds it.
@@ -352,6 +358,7 @@ fn one_repository(
         }
     }
     releases(reader, &subject, &base, &period, transcripts)?;
+    deployments(reader, &subject, &base, &period, transcripts)?;
     for (resource, path) in [
         (CODE_SCANNING, "code-scanning/alerts?state=all&per_page=100"),
         (DEPENDABOT, "dependabot/alerts?per_page=100"),
@@ -451,6 +458,46 @@ fn releases(
             subject,
             &parameters,
             format!("{ORIGIN}{}", run.path()),
+        )?);
+    }
+    Ok(())
+}
+
+/// the deployments of a repository, the statuses of each one created in the
+/// period, and the reviews of each run those statuses name.
+fn deployments(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    period: &[(&str, &str)],
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let listing = reader.read(
+        DEPLOYMENTS,
+        subject,
+        period,
+        format!("{base}/deployments?per_page=100"),
+    )?;
+    let created = super::deployments::created(&listing);
+    transcripts.push(listing);
+    let repository = subject.trim_start_matches("github:");
+    let mut runs = BTreeSet::new();
+    for id in created.iter().map(u64::to_string) {
+        let reading = reader.read(
+            DEPLOYMENT_STATUSES,
+            subject,
+            &[("deployment", &id)],
+            format!("{base}/deployments/{id}/statuses?per_page=100"),
+        )?;
+        runs.extend(super::deployments::runs(&reading, repository));
+        transcripts.push(reading);
+    }
+    for run in runs.iter().map(u64::to_string) {
+        transcripts.push(reader.read(
+            RUN_APPROVALS,
+            subject,
+            &[("run", &run)],
+            format!("{base}/actions/runs/{run}/approvals"),
         )?);
     }
     Ok(())

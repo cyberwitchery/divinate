@@ -74,6 +74,12 @@ branch the collection read whether that branch held the commit when it was
 read, and for each attached file the workflow runs its provenance names and
 how each ended.
 
+a github deployment has its environment, the commit and ref it deployed, its
+task, when and by whom it was created, each of its statuses oldest first, the
+workflow run its statuses name, and that run’s reviews for its environment:
+approved, rejected, or pending, by whom, and with what comment. a part that
+couldn’t be read is a gap with the reason.
+
 the record also holds everything that happened to each of them:
 
 | event | on | meaning |

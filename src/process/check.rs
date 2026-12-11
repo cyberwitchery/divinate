@@ -613,11 +613,12 @@ impl<'a> Index<'a> {
                 .events
                 .get(item.uid.as_str())
                 .map_or(&[][..], Vec::as_slice);
-            let Some(start) = events.iter().find(|event| event.kind == from) else {
+            let timed = |event: &&&Entity| event.occurred_at.is_some();
+            let Some(start) = events.iter().filter(timed).find(|event| event.kind == from) else {
                 continue;
             };
             let start = at(start)?;
-            for event in events.iter().filter(|event| event.kind == to) {
+            for event in events.iter().filter(timed).filter(|event| event.kind == to) {
                 let end = at(event)?;
                 if end >= start {
                     hours.push((end - start).as_seconds_f64() / 3600.0);
@@ -1244,16 +1245,26 @@ impl<'a> Index<'a> {
             .events
             .get(target.uid.as_str())
             .map_or(&[][..], Vec::as_slice);
-        let closed = events.iter().any(|event| event.kind == event::CLOSED);
+        // a deployment is over once it is made: what it lacks then, it lacks.
+        let closed = [event::CLOSED, event::DEPLOYED]
+            .into_iter()
+            .find(|kind| events.iter().any(|event| event.kind == *kind));
+        if let Some(outcome) = untimed(step, target, events) {
+            return Ok(outcome);
+        }
         // with `before`, only what happened before that event counts.
         let bound = match &step.before {
             None => None,
             Some(before) => match events.iter().find(|event| &event.kind == before) {
                 Some(bound) => Some(at(bound)?),
-                None if closed => {
-                    return Ok(Outcome::NotApplicable(format!("closed without a {before}")))
+                None => {
+                    return Ok(match closed {
+                        Some(closed) => {
+                            Outcome::NotApplicable(format!("{closed} without a {before}"))
+                        }
+                        None => Outcome::Pending(format!("no {before} yet")),
+                    })
                 }
-                None => return Ok(Outcome::Pending(format!("no {before} yet"))),
             },
         };
         let matching = self.matching(step, target, events, bound)?;
@@ -1300,7 +1311,7 @@ impl<'a> Index<'a> {
         matching: &[&Entity],
         needed: usize,
         wanted: &str,
-        closed: bool,
+        closed: Option<&str>,
     ) -> Result<Outcome> {
         Ok(if let Some(within) = &step.within {
             let Some(opened) = events.iter().find(|event| event.kind == event::OPENED) else {
@@ -1334,8 +1345,8 @@ impl<'a> Index<'a> {
                     matching.len()
                 ))
             }
-        } else if closed {
-            Outcome::Broken(format!("closed without {wanted}"))
+        } else if let Some(closed) = closed {
+            Outcome::Broken(format!("{closed} without {wanted}"))
         } else {
             Outcome::Pending(format!("no {wanted} yet"))
         })
@@ -1353,8 +1364,11 @@ impl<'a> Index<'a> {
     ) -> Result<Vec<&'a Entity>> {
         let mut timed = Vec::new();
         for event in events {
-            let time = at(event)?;
-            if bound.is_none_or(|bound| time < bound) {
+            let time = match event.occurred_at {
+                Some(_) => Some(at(event)?),
+                None => None,
+            };
+            if bound.is_none_or(|bound| time.is_some_and(|time| time < bound)) {
                 timed.push((time, *event));
             }
         }
@@ -1362,18 +1376,18 @@ impl<'a> Index<'a> {
             timed
                 .iter()
                 .filter(|(_, event)| &event.kind == after)
-                .map(|(time, _)| *time)
+                .filter_map(|(time, _)| *time)
                 .max()
         });
         let author = self.actors.get(target.uid.as_str());
         let actor = |event: &Entity| self.actors.get(event.uid.as_str()).copied();
         // an actor takes an event back with a later one, such as a request
         // for changes after an approval.
-        let taken_back = |time: OffsetDateTime, event: &Entity| {
+        let taken_back = |time: Option<OffsetDateTime>, event: &Entity| {
             let revoking = event::revoked_by(&event.kind);
             actor(event).is_some_and(|who| {
                 timed.iter().any(|(later, other)| {
-                    *later > time
+                    later.is_some_and(|later| time.is_some_and(|time| later > time))
                         && revoking.contains(&other.kind.as_str())
                         && actor(other) == Some(who)
                 })
@@ -1383,7 +1397,7 @@ impl<'a> Index<'a> {
         Ok(timed
             .iter()
             .filter(|(_, event)| step.event.0.contains(&event.kind))
-            .filter(|(time, _)| floor.is_none_or(|floor| *time > floor))
+            .filter(|(time, _)| floor.is_none_or(|floor| time.is_some_and(|time| time > floor)))
             // an event with no named actor cannot be shown to be someone else's.
             .filter(|(_, event)| {
                 step.by.as_ref().is_none_or(|by| {
@@ -1545,6 +1559,24 @@ fn unread(step: &Step, read: &Statement, target: &Entity) -> Option<Outcome> {
     )))
 }
 
+/// `cannot tell` when a step puts in time an event the source keeps no time
+/// for, such as the approval of a deployment.
+fn untimed(step: &Step, target: &Entity, events: &[&Entity]) -> Option<Outcome> {
+    if step.within.is_none() && step.before.is_none() && step.after.is_none() {
+        return None;
+    }
+    let mut asked = step.event.0.iter().chain(&step.before).chain(&step.after);
+    let kind = asked.find(|kind| {
+        events
+            .iter()
+            .any(|event| &event.kind == *kind && event.occurred_at.is_none())
+    })?;
+    Some(Outcome::CannotTell(format!(
+        "the source does not say when each {kind} of {} was given",
+        target.name
+    )))
+}
+
 /// whether each name a step lists has an event of the step's kinds that
 /// carries it.
 fn each_named(
@@ -1552,7 +1584,7 @@ fn each_named(
     step: &Step,
     matching: &[&Entity],
     wanted: &str,
-    closed: bool,
+    closed: Option<&str>,
 ) -> Outcome {
     let missing = names
         .0
@@ -1571,8 +1603,8 @@ fn each_named(
         Outcome::Broken(format!(
             "{before} without {wanted} named {missing} before it"
         ))
-    } else if closed {
-        Outcome::Broken(format!("closed without {wanted} named {missing}"))
+    } else if let Some(closed) = closed {
+        Outcome::Broken(format!("{closed} without {wanted} named {missing}"))
     } else {
         Outcome::Pending(format!("no {wanted} named {missing} yet"))
     }

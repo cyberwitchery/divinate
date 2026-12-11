@@ -392,7 +392,7 @@ fn details<'a>(
                         events.push(Happened {
                             kind: event::APPROVAL,
                             id: format!("approval/{}/{}", item["id"], by.id),
-                            at: at.into(),
+                            at: Some(at.into()),
                             actor: Some(by),
                             name: None,
                         });
@@ -487,7 +487,7 @@ fn happened(
     Some(Happened {
         kind,
         id: format!("{prefix}/{}", entry["id"].as_u64()?),
-        at: entry[at].as_str()?.to_owned(),
+        at: Some(entry[at].as_str()?.to_owned()),
         actor: actor(&entry[by]),
         name: None,
     })
