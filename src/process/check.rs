@@ -1483,13 +1483,23 @@ impl<'a> Index<'a> {
             .any(|wanted| wanted.eq_ignore_ascii_case(account))
     }
 
-    /// the branch a change goes into, and one statement about it. an outcome
-    /// when the record has not read the branch or the statement.
+    /// what one policy of the branch a change goes into asked for: the entries
+    /// of its list, and what the reading leaves open. an outcome when the
+    /// record has not read the branch or the policy.
+    ///
+    /// a merged change is held to the policy at its merge. a ruleset whose
+    /// history was read counts as it was then, and everything else as in the
+    /// reading closest after the merge.
     fn of_branch(
         &self,
         target: &Entity,
         aspect: &str,
-    ) -> std::result::Result<&'a Statement, Outcome> {
+    ) -> std::result::Result<(Vec<Value>, Option<String>), Outcome> {
+        let list = if aspect == aspect::REVIEW_POLICY {
+            "requirements"
+        } else {
+            "checks"
+        };
         let unread = |what: &str| {
             Outcome::CannotTell(format!(
                 "{what} of the branch {} goes into was not read",
@@ -1500,7 +1510,6 @@ impl<'a> Index<'a> {
             .into
             .get(target.uid.as_str())
             .ok_or_else(|| unread("the policy"))?;
-        // a merged change is held to the policy read closest after its merge.
         let merged = self
             .events
             .get(target.uid.as_str())
@@ -1525,57 +1534,128 @@ impl<'a> Index<'a> {
                 target.name
             )));
         }
+        let then = merged.map_or_else(
+            || Ok(BTreeMap::new()),
+            |merged| self.rulesets_at(target, branch, merged),
+        )?;
+        // the policy without the rulesets that are known by their history.
+        let sampled = |statement: &Statement| {
+            let mut value = statement.reading.value()?.clone();
+            if let Some(entries) = value[list].as_array_mut() {
+                entries.retain(|entry| {
+                    entry["source"]
+                        .as_str()
+                        .is_none_or(|source| !then.contains_key(source))
+                });
+            }
+            Some(value)
+        };
+        let value = sampled(statement);
         // the reading before the merge shows whether the policy changed around it.
-        let before = position.checked_sub(1).and_then(read);
-        match before {
-            Some((earlier, before)) if before.reading.digest() != statement.reading.digest() => {
+        if let Some((earlier, before)) = position.checked_sub(1).and_then(read) {
+            if sampled(before) != value {
                 let time = |time| format_time(time).unwrap_or_default();
-                Err(Outcome::CannotTell(format!(
+                return Err(Outcome::CannotTell(format!(
                     "the {aspect} changed between {} and {}, and {} was merged in between",
                     time(earlier),
                     time(read_at),
                     target.name
-                )))
+                )));
             }
-            _ => Ok(statement),
         }
+        let mut entries = value
+            .as_ref()
+            .and_then(|value| value[list].as_array())
+            .cloned()
+            .unwrap_or_default();
+        for version in then.values().flatten() {
+            if aspect == aspect::REVIEW_POLICY {
+                entries.push(json!({ "required_approvals": version["required_approvals"] }));
+            } else {
+                let checks = version["required_checks"].as_array().into_iter().flatten();
+                entries.extend(checks.map(|check| json!({ "context": check })));
+            }
+        }
+        Ok((entries, statement.note.clone()))
     }
 
-    /// how many approvals the branch a change goes into requires, as the
-    /// collection read it, and what the reading leaves open.
+    /// the rulesets of a branch whose history covers a merge, by what the
+    /// policies call them, each with the version that governed the branch then
+    /// or `None` when it did not. an outcome when a ruleset is known to have
+    /// changed since, and not what it was.
+    fn rulesets_at(
+        &self,
+        target: &Entity,
+        branch: &str,
+        merged: OffsetDateTime,
+    ) -> std::result::Result<BTreeMap<&'a str, Option<&'a Value>>, Outcome> {
+        let mut found = BTreeMap::new();
+        let rulesets = self
+            .derived
+            .statement(branch, aspect::RULES_HISTORY)
+            .and_then(|statement| statement.reading.value())
+            .and_then(|value| value["rulesets"].as_array());
+        let time = |value: &Value| value.as_str().and_then(|time| parse_time(time).ok());
+        for ruleset in rulesets.into_iter().flatten() {
+            let history = &ruleset["history"];
+            let (Some(source), Some(from), Some(until), Some(created)) = (
+                ruleset["source"].as_str(),
+                time(&history["from"]),
+                time(&history["until"]),
+                time(&history["created_at"]),
+            ) else {
+                continue;
+            };
+            if merged < from || merged > until {
+                continue;
+            }
+            let version = history["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .find(|version| time(&version["updated_at"]).is_some_and(|made| made <= merged))
+                .or_else(|| Some(&history["before"]).filter(|before| before.is_object()));
+            let governed = match version {
+                None if created > merged => None,
+                Some(version) if version["governs"].as_bool() == Some(false) => None,
+                Some(version) if version["governs"].as_bool() == Some(true) => Some(version),
+                _ => {
+                    return Err(Outcome::CannotTell(format!(
+                    "{source} changed after {} was merged, and what it asked for then is not known",
+                    target.name
+                )))
+                }
+            };
+            found.insert(source, governed);
+        }
+        Ok(found)
+    }
+
+    /// how many approvals the branch a change goes into requires, and what
+    /// the reading leaves open.
     fn required_approvals(
         &self,
         target: &Entity,
     ) -> std::result::Result<(usize, Option<String>), Outcome> {
-        let policy = self.of_branch(target, aspect::REVIEW_POLICY)?;
-        let required = policy
-            .reading
-            .value()
-            .and_then(|value| value["requirements"].as_array())
-            .into_iter()
-            .flatten()
+        let (requirements, note) = self.of_branch(target, aspect::REVIEW_POLICY)?;
+        let required = requirements
+            .iter()
             .filter_map(|requirement| requirement["required_approvals"].as_u64())
             .max()
             .unwrap_or(0);
-        Ok((
-            usize::try_from(required).unwrap_or(usize::MAX),
-            policy.note.clone(),
-        ))
+        Ok((usize::try_from(required).unwrap_or(usize::MAX), note))
     }
 
     /// whether each check the branch requires has an event of the step's
     /// kinds that carries its name.
     fn each_required_check(&self, step: &Step, target: &Entity, matching: &[&Entity]) -> Outcome {
-        let policy = match self.of_branch(target, aspect::REQUIRED_CHECKS) {
+        let (checks, note) = match self.of_branch(target, aspect::REQUIRED_CHECKS) {
             Ok(policy) => policy,
             Err(outcome) => return outcome,
         };
-        let required = policy
-            .reading
-            .value()
-            .and_then(|value| value["checks"].as_array())
-            .into_iter()
-            .flatten()
+        let required = checks
+            .iter()
             .filter_map(|check| check["context"].as_str())
             .collect::<BTreeSet<_>>();
         let missing = required
@@ -1587,7 +1667,7 @@ impl<'a> Index<'a> {
             .before
             .as_ref()
             .map_or_else(String::new, |before| format!(" before the {before}"));
-        match (missing.is_empty(), &policy.note) {
+        match (missing.is_empty(), &note) {
             (false, _) => Outcome::Broken(format!(
                 "no {} for {}{when}",
                 step.event.words(),

@@ -338,9 +338,14 @@ branch was during the period, from the ruleset’s own history:
       "source": "ruleset 25620041",
       "ruleset": 25620041,
       "history": {
+        "from": "2026-01-01T00:00:00Z",
+        "until": "2026-03-27T00:00:00Z",
         "created_at": "2025-09-01T10:00:00.000+02:00",
         "updated_at": "2026-03-26T10:00:00.000+01:00",
         "before": {
+          "governs": true,
+          "required_approvals": 2,
+          "required_checks": [],
           "version": 2,
           "updated_at": "2025-12-01T09:00:00Z",
           "actor": {"id": 5, "type": "User"},
@@ -350,7 +355,7 @@ branch was during the period, from the ruleset’s own history:
           "rules": [{"type": "pull_request", "parameters": {"required_approving_review_count": 2}}]
         },
         "changes": [
-          {"version": 3, "updated_at": "2026-02-10T09:00:00Z", "actor": {"id": 5, "type": "User"}, "target": "branch", "enforcement": "active", "conditions": {}, "rules": []}
+          {"governs": null, "required_approvals": null, "required_checks": [], "version": 3, "updated_at": "2026-02-10T09:00:00Z", "actor": {"id": 5, "type": "User"}, "target": "branch", "enforcement": "active", "conditions": {}, "rules": []}
         ]
       }
     },
@@ -373,8 +378,14 @@ a limited history, so a ruleset with no version listed by the start has a
 `gap` too, unless its `created_at` is after the start. for a ruleset made in
 the period, github may no longer list its first versions: from its
 `created_at` to its first change, what it was is not known. when no history
-could be read, the whole statement is a gap. no step uses this statement yet:
-a merged change is still held to the policy read closest after its merge.
+could be read, the whole statement is a gap.
+
+`governs` says whether the version governed the branch: `true` when it was
+active with the conditions the ruleset has now, `false` when it wasn’t active,
+and `null` when its conditions were others, since divinate doesn’t work out
+which branches they matched. `required_approvals` and `required_checks` are
+what its rules asked for. steps with `at least: required` and `of: required
+checks` use them for the changes merged from `from` to `until`.
 
 ### relations
 

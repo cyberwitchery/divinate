@@ -611,7 +611,14 @@ fn ruleset_history<'a>(
         }
         let read = single(read)?;
         let state = &read["state"];
+        let required = json!({ "rules": state["rules"] });
+        let approvals = rules_of_type(&required, "pull_request")
+            .filter_map(|rule| rule["parameters"]["required_approving_review_count"].as_u64())
+            .max();
         versions.push(json!({
+            "governs": governs(state, &ruleset),
+            "required_approvals": approvals,
+            "required_checks": ruleset_checks(&required),
             "version": version,
             "updated_at": read["updated_at"],
             "actor": read["actor"],
@@ -623,11 +630,33 @@ fn ruleset_history<'a>(
     }
     let changes = versions.split_off(versions.len() - needed.changes.len());
     Ok(Ok(json!({
+        "from": history.parameter("from"),
+        "until": history.parameter("until"),
         "created_at": ruleset["created_at"],
         "updated_at": ruleset["updated_at"],
         "before": versions.pop(),
         "changes": changes,
     })))
+}
+
+/// whether a version of a ruleset governed the branch its ruleset governs now.
+/// one with the conditions of now did while it was active. of one with other
+/// conditions it is not known, and the answer is `null`.
+fn governs(version: &Value, now: &Value) -> Option<bool> {
+    if version["enforcement"].as_str() != Some("active") {
+        return Some(false);
+    }
+    let conditions = &now["conditions"];
+    (conditions.is_object() && version["conditions"] == *conditions).then_some(true)
+}
+
+/// the names of the checks the rules of one version require.
+fn ruleset_checks(rules: &Value) -> BTreeSet<&str> {
+    rules_of_type(rules, "required_status_checks")
+        .filter_map(|rule| rule["parameters"]["required_status_checks"].as_array())
+        .flatten()
+        .filter_map(|check| check["context"].as_str())
+        .collect()
 }
 
 /// who may go around each mechanism that governs a branch. a list github
