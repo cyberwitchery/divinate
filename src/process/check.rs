@@ -957,12 +957,13 @@ impl<'a> Index<'a> {
                 .setting(setting, branch)
                 .unwrap_or_else(|unknown| unknown);
         }
+        if let Some(unwanted) = &rule.without {
+            return self.without(&unwanted.0, branch);
+        }
         let (aspect, what) = if rule.approvals.is_some() {
             (aspect::REVIEW_POLICY, "review policy")
-        } else if rule.checks.is_some() {
-            (aspect::REQUIRED_CHECKS, "required checks")
         } else {
-            (aspect::UPDATES, "updates")
+            (aspect::REQUIRED_CHECKS, "required checks")
         };
         let Some(statement) = self.derived.statement(&branch.uid, aspect) else {
             return Outcome::CannotTell(format!("its {what} were not read in this collection"));
@@ -981,11 +982,14 @@ impl<'a> Index<'a> {
                 .unwrap_or(0);
             return at_least(required, needed, "approval");
         }
-        if let Some(needed) = rule.checks {
-            let required = value["checks"].as_array().map_or(0, Vec::len);
-            return at_least(u64::try_from(required).unwrap_or(u64::MAX), needed, "check");
-        }
-        let unwanted = rule.without.as_ref().map_or(&[][..], |kinds| &kinds.0);
+        let needed = rule.checks.unwrap_or_default();
+        let required = value["checks"].as_array().map_or(0, Vec::len);
+        at_least(u64::try_from(required).unwrap_or(u64::MAX), needed, "check")
+    }
+
+    /// whether none of these kinds of event happened on a branch. updates and
+    /// bypasses are read apart, so each kind rests on its own reading.
+    fn without(&self, unwanted: &[String], branch: &Entity) -> Outcome {
         let found = self
             .events
             .get(branch.uid.as_str())
@@ -993,18 +997,37 @@ impl<'a> Index<'a> {
             .flatten()
             .filter(|event| unwanted.contains(&event.kind))
             .collect::<Vec<_>>();
-        match (found.first(), &statement.note) {
-            (Some(first), _) => Outcome::Broken(format!(
+        if let Some(first) = found.first() {
+            return Outcome::Broken(format!(
                 "{} of them, the first a {} at {}",
                 found.len(),
                 first.kind,
                 first.occurred_at.as_deref().unwrap_or("an unknown time")
-            )),
+            ));
+        }
+        let read = unwanted
+            .iter()
+            .map(|kind| match kind.as_str() {
+                event::BYPASS => aspect::BYPASSES,
+                _ => aspect::UPDATES,
+            })
+            .collect::<BTreeSet<_>>();
+        for aspect in read {
+            let Some(statement) = self.derived.statement(&branch.uid, aspect) else {
+                return Outcome::CannotTell(format!(
+                    "its {aspect} were not read in this collection"
+                ));
+            };
+            if let Some(reason) = statement.reading.gap_reason() {
+                return Outcome::CannotTell(format!("its {aspect} could not be read ({reason})"));
+            }
             // nothing found in a reading that does not reach the whole period
             // is not a finding of nothing.
-            (None, Some(note)) => Outcome::CannotTell(note.clone()),
-            (None, None) => Outcome::Kept,
+            if let Some(note) = &statement.note {
+                return Outcome::CannotTell(note.clone());
+            }
         }
+        Outcome::Kept
     }
 
     /// whether a branch has a setting, from what the source recorded about

@@ -48,6 +48,7 @@ into.
 | row | what it tells you |
 |---|---|
 | updates | how many times the branch was updated in the period: merges, pushes, and force pushes |
+| bypasses | how many of those updates went around the branch’s rules, on github |
 | branch protection | whether the platform protects the branch |
 | branch rules | the names of the rules or policies that apply to it |
 | review policy | how many approvals a pull request needs before it can be merged, and where that requirement comes from |
@@ -95,6 +96,7 @@ the record also holds everything that happened to each of them:
 | merge | changes, branches | the pull request was merged |
 | published | releases | the release was published, and by whom |
 | push, force push | branches | someone updated the branch without a pull request |
+| bypass | branches | someone updated the branch, by a merge or a push, although its rules said no |
 
 divinate also keeps the links between them. a pull request knows which branch
 it goes into, and which tickets it closes. a ticket link comes from a closing

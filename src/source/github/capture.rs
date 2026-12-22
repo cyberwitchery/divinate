@@ -65,6 +65,9 @@ pub const CHECK_RUNS: &str = "github/check-runs/v1";
 pub const STATUSES: &str = "github/commit-statuses/v1";
 /// every update of one branch during a span of time before the reading.
 pub const ACTIVITY: &str = "github/branch-activity/v1";
+/// every update of one branch that went around its rules, during a span of
+/// time before the reading.
+pub const BYPASSES: &str = "github/branch-bypasses/v1";
 /// every code scanning alert of one repository.
 pub const CODE_SCANNING: &str = "github/code-scanning-alerts/v1";
 /// every dependabot alert of one repository.
@@ -257,6 +260,43 @@ fn ruleset_histories(
     Ok(())
 }
 
+/// every update of one branch in the period, and those that went around its
+/// rules.
+fn branch_updates(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    period: &[(&str, &str); 2],
+    branch: &str,
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let span = span(&reader.now()?, period[0].1)?;
+    transcripts.push(reader.read(
+        ACTIVITY,
+        subject,
+        &[period[0], period[1], ("branch", branch)],
+        format!(
+            "{base}/activity?ref={}&time_period={span}&per_page=100",
+            percent_encode(&format!("refs/heads/{branch}"))
+        ),
+    )?);
+    // github keeps these for a month, whatever span is asked for.
+    let span = match span {
+        "quarter" | "year" => "month",
+        shorter => shorter,
+    };
+    transcripts.push(reader.read(
+        BYPASSES,
+        subject,
+        &[period[0], period[1], ("branch", branch)],
+        format!(
+            "{base}/rulesets/rule-suites?ref={}&time_period={span}&rule_suite_result=bypass&per_page=100",
+            percent_encode(&format!("refs/heads/{branch}"))
+        ),
+    )?);
+    Ok(())
+}
+
 fn one_repository(
     reader: &mut Reader,
     owner: &str,
@@ -271,20 +311,11 @@ fn one_repository(
     transcripts.push(about);
     let with_files = period.files;
     let period = [("from", period.from.as_str()), ("until", &period.until)];
-    // the settings of a branch, and every update of it in the period.
+    // the settings of a branch, and what happened to it in the period.
     let governed = |reader: &mut Reader, branch: &str, transcripts: &mut Vec<Transcript>| {
         branch_settings(reader, owner, repository, branch, transcripts)?;
         ruleset_histories(reader, &subject, &base, &period, transcripts)?;
-        let span = span(&reader.now()?, period[0].1)?;
-        transcripts.push(reader.read(
-            ACTIVITY,
-            &subject,
-            &[period[0], period[1], ("branch", branch)],
-            format!(
-                "{base}/activity?ref={}&time_period={span}&per_page=100",
-                percent_encode(&format!("refs/heads/{branch}"))
-            ),
-        )?);
+        branch_updates(reader, &subject, &base, &period, branch, transcripts)?;
         Ok::<(), Error>(())
     };
     if let Some(branch) = &default_branch {

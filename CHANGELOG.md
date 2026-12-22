@@ -57,6 +57,9 @@ no verdicts.
 - on github, read the workflow run that built each file attached to a
   release, as its provenance attestation names it, and let a step ask whether
   those runs succeeded with `build: succeeded`
+- on github, read each update of a branch that bypassed its rules, with who
+  made it and when, and let a branch rule ask for none with `without: bypass`.
+  github keeps them for one month
 - on github, read each deployment created in the period with its statuses,
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of

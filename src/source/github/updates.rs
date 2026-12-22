@@ -1,21 +1,34 @@
-//! what happened to a branch: merges and pushes.
+//! what happened to a branch: merges, pushes, and updates around its rules.
 
-use super::capture::ACTIVITY;
+use std::collections::BTreeSet;
+
+use super::capture::{ACTIVITY, BYPASSES};
 use super::work::actor;
+use serde_json::json;
+
 use crate::error::Result;
 use crate::model::{event, Entity};
-use crate::parse_time;
 use crate::source::build::{self, all, Span};
 use crate::source::work::{Happened, Work};
 use crate::transcript::Transcript;
+use crate::{format_time, parse_time};
 
-/// derive every update of one branch during the period.
-pub(super) fn derive(branch: &Entity, transcripts: &[Transcript], work: &mut Work) -> Result<()> {
-    let Some(listing) = all(transcripts, ACTIVITY).find(|listing| {
+/// the listing of one kind that was read for a branch.
+fn about<'a>(
+    branch: &Entity,
+    resource: &'a str,
+    transcripts: &'a [Transcript],
+) -> Option<&'a Transcript> {
+    all(transcripts, resource).find(|listing| {
         listing
             .parameter("branch")
             .is_some_and(|name| branch.name.ends_with(&format!("@{name}")))
-    }) else {
+    })
+}
+
+/// derive every update of one branch during the period.
+pub(super) fn derive(branch: &Entity, transcripts: &[Transcript], work: &mut Work) -> Result<()> {
+    let Some(listing) = about(branch, ACTIVITY, transcripts) else {
         return Ok(());
     };
     let period = Span::of(listing);
@@ -38,15 +51,56 @@ pub(super) fn derive(branch: &Entity, transcripts: &[Transcript], work: &mut Wor
             })
             .collect()),
     };
-    work.updates(branch, happened, reach(listing), listing)
+    let note = (reached(listing) > Some(time::Duration::days(365))).then(|| {
+        "github reports one year of branch activity, so earlier updates are missing".into()
+    });
+    work.updates(branch, happened, note, listing)
 }
 
-/// github reports a year of branch activity. a period that starts earlier is
-/// only partly covered.
-fn reach(listing: &Transcript) -> Option<String> {
+/// derive every time someone went around the rules of one branch during the
+/// period.
+pub(super) fn bypasses(branch: &Entity, transcripts: &[Transcript], work: &mut Work) -> Result<()> {
+    let Some(listing) = about(branch, BYPASSES, transcripts) else {
+        return Ok(());
+    };
+    let happened = match listing.contents.termination.gap() {
+        Some(reason) => Err(reason),
+        None => bypassed(listing),
+    };
+    // the shortest month has 28 days.
+    let note = (reached(listing) > Some(time::Duration::days(28)))
+        .then(|| "github reports one month of bypasses, so earlier ones are missing".into());
+    work.bypasses(branch, happened, note, listing)
+}
+
+/// the bypasses of a listing in its period. github's second page repeats the
+/// first, so each one counts once.
+fn bypassed(listing: &Transcript) -> std::result::Result<Vec<Happened>, String> {
+    let period = Span::of(listing);
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for suite in build::items(listing) {
+        let (Some(id), Some("bypass"), Some(at)) = (
+            suite["id"].as_u64(),
+            suite["result"].as_str(),
+            suite["pushed_at"]
+                .as_str()
+                .and_then(|at| format_time(parse_time(at).ok()?).ok()),
+        ) else {
+            return Err("github's answer holds a bypass divinate cannot read".into());
+        };
+        if !period.holds(&suite["pushed_at"]) || !seen.insert(id) {
+            continue;
+        }
+        let who = json!({ "id": suite["actor_id"], "login": suite["actor_name"] });
+        found.push(Happened::new(event::BYPASS, format!("rule-suite/{id}"), at).by(actor(&who)));
+    }
+    Ok(found)
+}
+
+/// how long before the reading its period starts.
+fn reached(listing: &Transcript) -> Option<time::Duration> {
     let read = parse_time(&listing.contents.captured_at).ok()?;
     let from = parse_time(listing.parameter("from")?).ok()?;
-    (read - from > time::Duration::days(365)).then(|| {
-        "github reports one year of branch activity, so earlier updates are missing".into()
-    })
+    Some(read - from)
 }
