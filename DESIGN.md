@@ -131,6 +131,12 @@ needs the settings at the time of a merge uses the first collection after the
 merge. when the collection before the merge differs, the settings changed
 somewhere in between and the rule answers `cannot tell`.
 
+**an account is only a person’s when the platform says so.** platforms leave
+the kind of account out of some responses. divinate records such an account
+as neither a person’s nor a bot’s, and what another response says about it
+stands. a rule that asks for a person answers `cannot tell` when that decides
+it.
+
 **times are compared as times.** platforms write timestamps with different
 precision and offsets, so they’re parsed before they’re compared.
 

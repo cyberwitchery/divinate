@@ -269,6 +269,19 @@ fn the_definition_written_for_github_checks_an_azure_devops_project() {
 }
 
 #[test]
+fn azure_devops_does_not_say_who_is_a_person() {
+    let definition = load(&DEFINITION.replace("someone else", "another person"));
+    let reviewed = |approver: u64| {
+        let (collection, _) = collect(&project(approver));
+        let report = process::check(&definition, &collection, &[]).unwrap();
+        report.rows[0].outcomes[2].label()
+    };
+    assert_eq!(reviewed(3), "cannot tell");
+    // whatever the author is, they are not another person.
+    assert_eq!(reviewed(2), "broken");
+}
+
+#[test]
 fn what_could_not_be_read_leaves_the_steps_unknown() {
     let denied = (
         401,

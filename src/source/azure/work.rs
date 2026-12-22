@@ -14,7 +14,7 @@ use super::capture::{
 use super::facts::{is_uuid, values};
 use super::facts::{listed, BUILD_VALIDATION};
 use crate::error::Result;
-use crate::model::{aspect, event, kind, relation, Entity};
+use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::parse_time;
 use crate::source::build::{all, find, Span};
 use crate::source::work::{Actor, Details, Happened, Item, Reference, Target, Work};
@@ -140,10 +140,11 @@ fn actor(identity: &Value) -> Option<Actor> {
     Some(Actor {
         id: identity["id"].as_str()?.to_owned(),
         login: name.as_str()?.to_owned(),
+        // azure devops does not say whether an account is a person's.
         native_kind: if identity["isContainer"] == Value::Bool(true) {
             "group"
         } else {
-            "user"
+            account::UNSAID
         }
         .into(),
     })

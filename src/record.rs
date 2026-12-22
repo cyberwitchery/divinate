@@ -17,7 +17,11 @@ use crate::transcript::Transcript;
 use crate::{content_id, read_json, write_json};
 
 /// the version of the rules that turn transcripts into statements.
-pub const DERIVATION: &str = "17";
+pub const DERIVATION: &str = "18";
+
+/// the first of these versions that calls an account a `user` only when its
+/// source says so. the ones before it also did when the source said nothing.
+const ACCOUNTS_AS_SAID: u32 = 18;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 /// one reading of a scope, addressed by the digest of its contents.
@@ -56,6 +60,18 @@ impl Collection {
             .iter()
             .filter(|statement| matches!(statement.reading, Reading::Gap { .. }))
             .count()
+    }
+
+    /// whether an account recorded as a `user` is one its source, or the pack
+    /// that read it, called that.
+    #[must_use]
+    pub fn accounts_as_said(&self) -> bool {
+        self.contents.pack.is_some()
+            || self
+                .contents
+                .derivation
+                .parse()
+                .is_ok_and(|version: u32| version >= ACCOUNTS_AS_SAID)
     }
 
     /// how many statements were recorded.

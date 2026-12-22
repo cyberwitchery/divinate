@@ -71,5 +71,11 @@ no verdicts.
 - when a process picks items with more than one of `label`, `into`, and
   `paths`, `check` gives one number for what is left after all of them, instead
   of repeating it as if it were the count of each
+- a step can ask for a person with `by: another person`, which leaves out
+  accounts the platform says are bots. where the platform doesn't say, the
+  step is `cannot tell`
+- record an account as a `user` only when the platform says it is one, and
+  keep what it said when another response leaves it out. a github bot that
+  bypassed a branch's rules was recorded as a `user`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

@@ -64,7 +64,7 @@ a ticket, a pull request, or something that happened.
 | `uid` | the host, the kind, and the platform’s own id. it stays the same when the thing is renamed, so use it to join |
 | `class` | `scope`, `actor`, `work_item`, `event`, `product`, or `rule` |
 | `kind` | divinate’s word, the same on every platform: `ticket`, `change`, `approval`, ... |
-| `native_kind` | the platform’s word, such as `code scanning alert` |
+| `native_kind` | the platform’s word, such as `code scanning alert`. for an actor, `user` is a person’s account, `bot` is a program’s, and `account` is one the platform didn’t say either of |
 | `name` | what `show` prints |
 | `parent` | the entity it belongs to. for an event, the ticket or pull request it happened on |
 | `occurred_at` | for events, when it happened |

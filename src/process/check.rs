@@ -13,7 +13,9 @@ use super::{
 use serde_json::{json, Value};
 
 use crate::error::{Error, Result};
-use crate::model::{aspect, event, kind, relation, Class, Derived, Entity, Interval, Statement};
+use crate::model::{
+    account, aspect, event, kind, relation, Class, Derived, Entity, Interval, Statement,
+};
 use crate::pack::{Asked, NoPacks, Packs, Shape};
 use crate::record::Collection;
 use crate::source;
@@ -337,6 +339,8 @@ struct Index<'a> {
     events: BTreeMap<&'a str, Vec<&'a Entity>>,
     /// who the source names for each event and work item.
     actors: BTreeMap<&'a str, &'a str>,
+    /// whether an account recorded as a `user` is known to be a person's.
+    accounts_as_said: bool,
     /// the items that close an item, or that the source links to it.
     closing: BTreeMap<&'a str, Vec<&'a str>>,
     /// the branch each change goes into, where the record has read the branch.
@@ -387,6 +391,7 @@ impl<'a> Index<'a> {
             now,
             events,
             actors,
+            accounts_as_said: collection.accounts_as_said(),
             closing,
             into,
             samples,
@@ -1294,7 +1299,50 @@ impl<'a> Index<'a> {
                 }
             },
         };
-        let matching = self.matching(step, target, events, bound)?;
+        let matching = self.matching(step, target, events, bound, false)?;
+        let outcome = self.decided(step, target, events, &matching, closed)?;
+        if step.by != Some(By::AnotherPerson)
+            || !matches!(outcome, Outcome::Broken(_) | Outcome::Pending(_))
+        {
+            return Ok(outcome);
+        }
+        // an account that may be a person's is not known to be a bot's either.
+        // when counting it would change the answer, there is none.
+        let possible = self.matching(step, target, events, bound, true)?;
+        let unsaid = possible
+            .iter()
+            .filter_map(|event| self.actors.get(event.uid.as_str()).copied())
+            .filter(|who| self.is_a_person(who).is_none())
+            .map(|who| self.derived.name(who))
+            .collect::<BTreeSet<_>>();
+        if unsaid.is_empty() {
+            return Ok(outcome);
+        }
+        Ok(
+            match self.decided(step, target, events, &possible, closed)? {
+                Outcome::Kept | Outcome::CannotTell(_) => Outcome::CannotTell(format!(
+                    "{} whether {} is a person or a bot",
+                    if self.accounts_as_said {
+                        "the source does not say"
+                    } else {
+                        "the version of divinate that made this collection did not record"
+                    },
+                    unsaid.into_iter().collect::<Vec<_>>().join(" or ")
+                )),
+                _ => outcome,
+            },
+        )
+    }
+
+    /// what the events that count for a step make of it.
+    fn decided(
+        &self,
+        step: &Step,
+        target: &Entity,
+        events: &[&Entity],
+        matching: &[&Entity],
+        closed: Option<&str>,
+    ) -> Result<Outcome> {
         let mut wanted = step.event.words();
         if let Some(by) = &step.by {
             wanted.push_str(&by.words());
@@ -1303,10 +1351,10 @@ impl<'a> Index<'a> {
             let _ = write!(wanted, " after the last {after}");
         }
         if step.of.is_some() {
-            return Ok(self.each_required_check(step, target, &matching));
+            return Ok(self.each_required_check(step, target, matching));
         }
         if let Some(names) = &step.named {
-            return Ok(each_named(names, step, &matching, &wanted, closed));
+            return Ok(each_named(names, step, matching, &wanted, closed));
         }
         let (needed, caveat) = match step.at_least {
             None => (1, None),
@@ -1319,7 +1367,7 @@ impl<'a> Index<'a> {
         if needed != 1 {
             let _ = write!(wanted, " ({needed} needed)");
         }
-        let outcome = self.counted(step, target, events, &matching, needed, &wanted, closed)?;
+        let outcome = self.counted(step, target, events, matching, needed, &wanted, closed)?;
         // a count met against a policy that was only partly read is not known
         // to be enough.
         Ok(match (outcome, caveat) {
@@ -1409,13 +1457,15 @@ impl<'a> Index<'a> {
 
     /// the events a step counts on one item: of its kinds, before the bound,
     /// after the last event the step names, by the actors it allows, still
-    /// standing, and one per actor.
+    /// standing, and one per actor. `unsaid` is whether an account that is not
+    /// known to be a person's or a bot's counts as a person's.
     fn matching(
         &self,
         step: &Step,
         target: &Entity,
         events: &[&'a Entity],
         bound: Option<OffsetDateTime>,
+        unsaid: bool,
     ) -> Result<Vec<&'a Entity>> {
         let mut timed = Vec::new();
         for event in events {
@@ -1460,6 +1510,7 @@ impl<'a> Index<'a> {
                         Some(&who) != author
                             && match by {
                                 By::SomeoneElse => true,
+                                By::AnotherPerson => self.is_a_person(who).unwrap_or(unsaid),
                                 By::Accounts(accounts) => self.is_one_of(who, accounts),
                             }
                     })
@@ -1471,6 +1522,16 @@ impl<'a> Index<'a> {
             .filter(|(_, event)| actor(event).is_none_or(|who| seen.insert(who)))
             .map(|(_, event)| *event)
             .collect())
+    }
+
+    /// whether an actor's account is a person's and not a bot's. `None` when
+    /// the record does not hold which.
+    fn is_a_person(&self, actor: &str) -> Option<bool> {
+        match self.derived.entity(actor)?.native_kind.as_str() {
+            account::BOT => Some(false),
+            account::USER if self.accounts_as_said => Some(true),
+            _ => None,
+        }
     }
 
     /// whether an actor is one of the accounts a step names. the record names

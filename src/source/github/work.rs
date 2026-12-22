@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::capture::{CHECK_RUNS, FILES, PULL_REQUEST, STATUSES, TIMELINE, WORK_ITEMS};
 use crate::error::Result;
-use crate::model::{aspect, event, kind, relation, Entity};
+use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::source::build::{self, find, Span};
 use crate::source::work::{closes, Actor, Details, Happened, Item, Reference, Target, Work};
 use crate::transcript::Transcript;
@@ -281,7 +281,10 @@ pub(super) fn actor(user: &Value) -> Option<Actor> {
     Some(Actor {
         id: user["id"].as_u64()?.to_string(),
         login: user["login"].as_str()?.to_owned(),
-        native_kind: user["type"].as_str().unwrap_or("user").to_ascii_lowercase(),
+        native_kind: user["type"]
+            .as_str()
+            .unwrap_or(account::UNSAID)
+            .to_ascii_lowercase(),
     })
 }
 
