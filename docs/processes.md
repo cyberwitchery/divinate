@@ -410,7 +410,7 @@ every rule has a `name` and exactly one of these:
 |---|---|
 | `approvals` | the branch requires at least this many approvals before a merge |
 | `checks` | the branch requires at least this many checks before a merge |
-| `without` | none of these events happened on the branch in the period |
+| `without` | none of these events happened on the branch in the period: `push`, `force push`, or `bypass` |
 | `setting` | the branch has this setting, one of those below |
 
 `setting` names one setting of the branch, read from what the platform
@@ -437,6 +437,13 @@ may bypass it, so ask for `nobody may bypass` as well when that matters. a
 branch that requires no review has no `stale approvals dismissed` on any
 platform. a setting the platform does not record is
 `cannot tell`.
+
+`without: bypass` asks that nobody went around the branch’s rules in the
+period, such as an admin who merged without the required review. it is about
+what was done, and `setting: nobody may bypass` about what is allowed.
+divinate reads bypasses on github only, and github keeps them for a month. so
+in a collection whose period starts more than 28 days before it was made, the
+rule is broken when a bypass is found and `cannot tell` when none is.
 
 the rules are checked for every branch in the collection, which means the
 default branch of each repository and every branch a pull request was merged

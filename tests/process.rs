@@ -1,6 +1,6 @@
 //! a repository read with its tickets and changes, and a process checked against it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use divinate::error::Result;
@@ -177,6 +177,8 @@ fn repository(approver: u64) -> BTreeMap<String, (u16, String)> {
         (format!("{API}/branches/release/protection"), (404, r#"{"message":"Branch not protected"}"#.to_owned())),
         (format!("{API}/rules/branches/release?per_page=100"), (200, "[]".to_owned())),
         (format!("{API}/activity?ref=refs%2Fheads%2Frelease&time_period=quarter&per_page=100"), (200, "[]".to_owned())),
+        (bypasses_of("release"), (200, "[]".to_owned())),
+        (bypasses_of("main"), (200, "[]".to_owned())),
         (
             format!("{API}/issues?state=all&sort=created&direction=asc&per_page=100&since=2026-01-01T00%3A00%3A00Z"),
             (200, format!("[{}]", items.join(","))),
@@ -3315,4 +3317,110 @@ fn a_report_says_deployments_were_created_in_the_period() {
     let collection = gated(&["success"], page(&[]));
     let report = checked_with(APPROVED, &collection);
     assert!(divinate::process::render(&report).contains("deployments created "));
+}
+
+/// the address of the bypasses of one branch in the month before the reading.
+fn bypasses_of(branch: &str) -> String {
+    format!("{API}/rulesets/rule-suites?ref=refs%2Fheads%2F{branch}&time_period=month&rule_suite_result=bypass&per_page=100")
+}
+
+fn rule_suite(id: u64, result: &str, at: &str, by: u64) -> String {
+    format!(
+        r#"{{"id":{id},"actor_id":{by},"actor_name":"user{by}","ref":"refs/heads/main","pushed_at":"{at}","result":"{result}"}}"#
+    )
+}
+
+/// `repository`, read for a period that starts at `from`, with `suites` as
+/// the bypasses of the default branch. github's second page repeats the first.
+fn bypassed(
+    from: &str,
+    suites: &(u16, String),
+) -> (Collection, Vec<divinate::transcript::Transcript>) {
+    let mut responses = repository(3);
+    responses.insert(bypasses_of("main"), suites.clone());
+    responses.insert(format!("{}&page=1", bypasses_of("main")), suites.clone());
+    common::collect("github:example/service", from, NOW, |url| {
+        // the answers of `repository` are listed for the period from `FROM`.
+        let listed = url
+            .replace(&from.replace(':', "%3A"), &FROM.replace(':', "%3A"))
+            .replace("time_period=month&per_page", "time_period=quarter&per_page");
+        let (status, mut headers, body) = common::answer(responses.get(&listed), url);
+        if url == bypasses_of("main") && status == 200 {
+            headers.insert("link".into(), format!("<{url}&page=1>; rel=\"next\""));
+        }
+        (status, headers, body)
+    })
+}
+
+const NO_BYPASS: &str = "process: rules\nbranches:\n  - name: no bypass\n    without: bypass\n  - name: neither\n    without: [push, bypass]\n  - name: no push\n    without: force push\n";
+const RECENT: &str = "2026-03-05T00:00:00Z";
+
+#[test]
+fn each_bypass_of_a_branch_is_read_once_with_who_and_when() {
+    let suites = page(&[
+        rule_suite(3, "bypass", "2026-03-21T01:30:00+02:00", 2),
+        rule_suite(2, "bypass", "2026-03-20T09:00:00Z", 3),
+        rule_suite(1, "bypass", "2026-03-01T09:00:00Z", 3),
+    ]);
+    let (collection, transcripts) = bypassed(RECENT, &suites);
+    let derived = &collection.contents.derived;
+    let found = derived
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == "bypass")
+        .map(|entity| {
+            let by = derived
+                .relations
+                .iter()
+                .find(|link| link.kind == "by" && link.from == entity.uid)
+                .map(|link| derived.name(&link.to).to_owned());
+            (entity.occurred_at.clone().unwrap(), by.unwrap())
+        })
+        .collect::<BTreeSet<_>>();
+    // the one before the period is left out.
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            ("2026-03-20T09:00:00Z".to_owned(), "github:user3".to_owned()),
+            ("2026-03-20T23:30:00Z".to_owned(), "github:user2".to_owned()),
+        ])
+    );
+    let report = checked_with(NO_BYPASS, &collection);
+    let broken = Outcome::Broken("2 of them, the first a bypass at 2026-03-20T09:00:00Z".into());
+    assert_eq!(report.branches[0].outcomes[0], broken);
+    assert_eq!(labels(&report.branches[0]), ["broken", "broken", "kept"]);
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+#[test]
+fn no_bypass_is_told_only_from_a_reading_of_the_whole_period() {
+    let outcome = |from: &str, suites: &(u16, String)| {
+        let (collection, _) = bypassed(from, suites);
+        checked_with(NO_BYPASS, &collection).branches[0].outcomes[0].clone()
+    };
+    let none = page(&[]);
+    assert_eq!(outcome(RECENT, &none), Outcome::Kept);
+    assert_eq!(
+        outcome(FROM, &none),
+        Outcome::CannotTell(
+            "github reports one month of bypasses, so earlier ones are missing".into()
+        )
+    );
+    // one that was found is one, however short the reading fell.
+    let one = page(&[rule_suite(2, "bypass", "2026-03-20T09:00:00Z", 3)]);
+    assert!(matches!(outcome(FROM, &one), Outcome::Broken(_)));
+    let Outcome::CannotTell(reason) = outcome(RECENT, &denied()) else {
+        panic!("a reading that was refused shows nothing");
+    };
+    assert!(reason.starts_with("its bypasses could not be read (permission denied"));
+    let unreadable = page(&["{\"id\":2}".to_owned()]);
+    assert_eq!(
+        outcome(RECENT, &unreadable),
+        Outcome::CannotTell(
+            "its bypasses could not be read (github's answer holds a bypass divinate cannot read)"
+                .into()
+        )
+    );
 }

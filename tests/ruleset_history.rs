@@ -65,6 +65,11 @@ fn repository(versions: &[(u64, &str)]) -> Responses {
         "[]",
     );
     answer(
+        format!("{API}/rulesets/rule-suites?ref=refs%2Fheads%2Fmain&time_period=month&rule_suite_result=bypass&per_page=100"),
+        200,
+        "[]",
+    );
+    answer(
         format!("{API}/issues?state=all&sort=created&direction=asc&per_page=100&since=2026-01-01T00%3A00%3A00Z"),
         200,
         "[]",

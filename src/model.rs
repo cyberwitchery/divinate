@@ -72,6 +72,8 @@ pub mod event {
     pub const PUSH: &str = "push";
     /// a branch's history was rewritten.
     pub const FORCE_PUSH: &str = "force push";
+    /// someone updated a branch although its rules said no.
+    pub const BYPASS: &str = "bypass";
 }
 
 /// what a statement can be about.
@@ -121,6 +123,8 @@ pub mod aspect {
     pub const DEPLOYMENT: &str = "deployment";
     /// every update of a branch during a period: merges and pushes.
     pub const UPDATES: &str = "updates";
+    /// every time someone went around the rules of a branch during a period.
+    pub const BYPASSES: &str = "bypasses";
     /// what a ticket is: its title, labels, and whether it is open.
     pub const TICKET: &str = "ticket";
     /// what a change is: its title, labels, and whether it is open or merged.
@@ -131,7 +135,7 @@ pub mod aspect {
     pub const EVENTS: &str = "events";
 
     /// the order aspects are shown in under one entity.
-    pub const ORDER: [&str; 17] = [
+    pub const ORDER: [&str; 18] = [
         PROJECTS,
         PROJECT,
         REPOSITORIES,
@@ -143,6 +147,7 @@ pub mod aspect {
         RELEASES,
         DEPLOYMENTS,
         UPDATES,
+        BYPASSES,
         BRANCH_PROTECTION,
         BRANCH_RULES,
         REVIEW_POLICY,

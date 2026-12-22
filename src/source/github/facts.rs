@@ -212,6 +212,7 @@ fn derive_repository(about: &Transcript, transcripts: &[Transcript]) -> Result<D
     }
     for branch in &branches {
         super::updates::derive(branch, transcripts, &mut work)?;
+        super::updates::bypasses(branch, transcripts, &mut work)?;
     }
     work.finish();
     derived.entities.push(entity);

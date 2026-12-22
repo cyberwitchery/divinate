@@ -601,6 +601,29 @@ impl<'a> Work<'a> {
         note: Option<String>,
         listing: &Transcript,
     ) -> Result<()> {
+        self.on_branch(branch, aspect::UPDATES, happened, note, listing)
+    }
+
+    /// record every time someone went around the rules of one branch during
+    /// the period, or why that could not be read.
+    pub fn bypasses(
+        &mut self,
+        branch: &Entity,
+        happened: std::result::Result<Vec<Happened>, String>,
+        note: Option<String>,
+        listing: &Transcript,
+    ) -> Result<()> {
+        self.on_branch(branch, aspect::BYPASSES, happened, note, listing)
+    }
+
+    fn on_branch(
+        &mut self,
+        branch: &Entity,
+        aspect: &str,
+        happened: std::result::Result<Vec<Happened>, String>,
+        note: Option<String>,
+        listing: &Transcript,
+    ) -> Result<()> {
         let reading = match happened {
             Err(reason) => Reading::gap(reason),
             Ok(happened) => {
@@ -612,7 +635,7 @@ impl<'a> Work<'a> {
                 Reading::recorded(json!({ "members": events }))?
             }
         };
-        let mut statement = build::state(&branch.uid, aspect::UPDATES, reading, &[listing]);
+        let mut statement = build::state(&branch.uid, aspect, reading, &[listing]);
         statement.population = Some(Population {
             of: kind::EVENT.into(),
             interval: build::interval(listing),

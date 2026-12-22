@@ -76,6 +76,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | how a branch’s rules changed in the period | ruleset history | not read | not read |
 | checks on a change | check runs and commit statuses | pipelines, and the jobs on the latest commit | policy evaluations |
 | branch updates | the branch’s activity | push events | pushes |
+| updates that bypassed a branch’s rules | rule suites | not read | not read |
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
 | changed files | the pull request’s file list | the merge request’s diffs | |
 | releases | releases and their assets | releases and their asset links | |
@@ -117,6 +118,10 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   and the commit each review looked at, so a commit that came after a review
   is never dated before it. force pushes are recorded when they happened.
 - **branch updates** go back one year at most.
+- **bypasses** go back one month at most, so collect at least every four weeks
+  to have all of them. github shows them only to a token that may read the
+  repository’s administration settings (`administration: read` for a github
+  app). otherwise the `bypasses` row is a gap.
 - **changed files.** github lists at most 3000 files of a pull request. the
   description of a ticket or pull request is kept as github returns it.
 - **releases.** drafts are left out. github reports a sha-256 checksum for
