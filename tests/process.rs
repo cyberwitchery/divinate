@@ -623,6 +623,9 @@ fn a_step_can_ask_for_several_actors() {
         Outcome::Broken("merge with 1 approval by someone else (2 needed) before it".into())
     );
     assert!(definition(&two.replace("at least: 2", "at least: 0")).is_err());
+    // a word `by` does not know is refused, and the ones it knows are named.
+    let refused = definition(&two.replace("someone else", "a person")).unwrap_err();
+    assert!(refused.to_string().contains("`another person`"));
 }
 
 #[test]
@@ -685,6 +688,119 @@ fn an_approval_that_was_taken_back_does_not_count() {
     let requested = r#"{"id":24,"event":"reviewed","state":"changes_requested","user":{"id":3,"login":"user3","type":"User"},"submitted_at":"2026-03-19T11:45:00Z"}"#;
     assert_eq!(
         reviewed(&mut responses, &[requested.to_owned()], "").label(),
+        "broken"
+    );
+}
+
+/// an approval of change 2 by an account of a kind github names in `kind`, or
+/// does not name.
+fn approved_by(id: u64, kind: Option<&str>) -> String {
+    let kind = kind.map_or_else(String::new, |kind| format!(r#","type":"{kind}""#));
+    format!(
+        r#"{{"id":{id},"event":"reviewed","state":"approved","user":{{"id":{id},"login":"user{id}"{kind}}},"submitted_at":"2026-03-19T11:00:00Z"}}"#
+    )
+}
+
+/// `repository`, with only these approvals of change 2.
+fn approved(approvals: &[String]) -> Collection {
+    let mut responses = repository(3);
+    let mut entries = approvals.to_vec();
+    entries.push(happened(22, "merged", 2, "2026-03-19T12:00:00Z"));
+    responses.insert(
+        format!("{API}/issues/2/timeline?per_page=100"),
+        (200, format!("[{}]", entries.join(","))),
+    );
+    collect(&responses).0
+}
+
+/// the outcome of one step on change 2 that asks for an approval by `by`.
+fn by(by: &str, collection: &Collection) -> Outcome {
+    let text = MERGED
+        .replace("BRANCH", "default branch")
+        .replace("by: someone else", &format!("by: {by}"));
+    let mut report = checked_with(&text, collection);
+    assert_eq!(report.rows[0].item, "github:example/service#2");
+    report.rows[0].outcomes.remove(0)
+}
+
+#[test]
+fn another_person_is_not_a_bot() {
+    let bot = approved(&[approved_by(9, Some("Bot"))]);
+    assert_eq!(by("someone else", &bot), Outcome::Kept);
+    assert_eq!(
+        by("another person", &bot),
+        Outcome::Broken("merge without approval by another person before it".into())
+    );
+    let person = approved(&[approved_by(9, Some("Bot")), approved_by(3, Some("User"))]);
+    assert_eq!(by("another person", &person), Outcome::Kept);
+    // the author is a person, and not another one.
+    let author = approved(&[approved_by(2, Some("User"))]);
+    assert_eq!(by("another person", &author).label(), "broken");
+}
+
+#[test]
+fn an_account_of_an_unknown_kind_is_neither_a_person_nor_a_bot() {
+    let unknown = Outcome::CannotTell(
+        "the source does not say whether github:user9 is a person or a bot".into(),
+    );
+    // github left the kind out, or named one that is neither.
+    for kind in [None, Some("Mannequin")] {
+        let collection = approved(&[approved_by(9, kind)]);
+        assert_eq!(by("someone else", &collection), Outcome::Kept);
+        assert_eq!(by("another person", &collection), unknown);
+    }
+    // it only matters when it decides the step.
+    let two = "another person\n    at least: 2";
+    let with_a_person = approved(&[approved_by(9, None), approved_by(3, Some("User"))]);
+    assert_eq!(by("another person", &with_a_person), Outcome::Kept);
+    assert_eq!(by(two, &with_a_person), unknown);
+    let alone = approved(&[approved_by(9, None)]);
+    assert_eq!(
+        by(two, &alone),
+        Outcome::Broken("merge without approval by another person (2 needed) before it".into())
+    );
+}
+
+#[test]
+fn a_pending_step_is_unknown_when_an_unknown_account_would_keep_it() {
+    let text = "process: p\nitems:\n  kind: ticket\nsteps:\n  - name: answered\n    event: comment\n    by: another person\n    within: 7d\n";
+    let answered = |by: &str| {
+        let mut responses = repository(3);
+        responses.insert(
+            format!("{API}/issues/3/timeline?per_page=100"),
+            (200, format!(r#"[{{"id":31,"event":"commented","user":{{"id":9,"login":"user9"{by}}},"created_at":"2026-03-26T09:00:00Z"}}]"#)),
+        );
+        let report = checked_with(text, &collect(&responses).0);
+        let row = report
+            .rows
+            .iter()
+            .find(|row| row.item == "github:example/service#3")
+            .unwrap();
+        row.outcomes[0].label()
+    };
+    assert_eq!(answered(r#","type":"User""#), "kept");
+    assert_eq!(answered(r#","type":"Bot""#), "pending");
+    assert_eq!(answered(""), "cannot tell");
+}
+
+#[test]
+fn a_collection_from_before_kinds_were_recorded_as_said_cannot_tell() {
+    // derivation 16 recorded an account as a `user` when github said nothing.
+    let before = |approvals: &[String]| {
+        let mut collection = approved(approvals);
+        collection.contents.derivation = "16".into();
+        collection
+    };
+    assert_eq!(
+        by("another person", &before(&[approved_by(9, Some("User"))])),
+        Outcome::CannotTell(
+            "the version of divinate that made this collection did not record whether github:user9 is a person or a bot"
+                .into()
+        )
+    );
+    // it only recorded a bot when github said so.
+    assert_eq!(
+        by("another person", &before(&[approved_by(9, Some("Bot"))])).label(),
         "broken"
     );
 }
@@ -3361,7 +3477,15 @@ fn bypassed(
     from: &str,
     suites: &(u16, String),
 ) -> (Collection, Vec<divinate::transcript::Transcript>) {
-    let mut responses = repository(3);
+    bypassed_in(repository(3), from, suites)
+}
+
+/// the same, of a repository with these answers.
+fn bypassed_in(
+    mut responses: BTreeMap<String, (u16, String)>,
+    from: &str,
+    suites: &(u16, String),
+) -> (Collection, Vec<divinate::transcript::Transcript>) {
     responses.insert(bypasses_of("main"), suites.clone());
     responses.insert(format!("{}&page=1", bypasses_of("main")), suites.clone());
     common::collect("github:example/service", from, NOW, |url| {
@@ -3379,6 +3503,32 @@ fn bypassed(
 
 const NO_BYPASS: &str = "process: rules\nbranches:\n  - name: no bypass\n    without: bypass\n  - name: neither\n    without: [push, bypass]\n  - name: no push\n    without: force push\n";
 const RECENT: &str = "2026-03-05T00:00:00Z";
+
+#[test]
+fn a_bot_that_bypassed_the_rules_is_still_a_bot() {
+    // github names who bypassed a branch's rules without the kind of account.
+    let suites = page(&[rule_suite(2, "bypass", "2026-03-20T09:00:00Z", 9)]);
+    let mut responses = repository(3);
+    responses.insert(
+        format!("{API}/issues/2/timeline?per_page=100"),
+        (
+            200,
+            format!(
+                "[{},{}]",
+                approved_by(9, Some("Bot")),
+                happened(22, "merged", 2, "2026-03-19T12:00:00Z")
+            ),
+        ),
+    );
+    let (collection, _) = bypassed_in(responses, RECENT, &suites);
+    let account = collection
+        .contents
+        .derived
+        .named("github:user9")
+        .expect("user 9 is in the record");
+    assert_eq!(account.native_kind, "bot");
+    assert_eq!(by("another person", &collection).label(), "broken");
+}
 
 #[test]
 fn each_bypass_of_a_branch_is_read_once_with_who_and_when() {

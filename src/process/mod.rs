@@ -360,6 +360,8 @@ impl Events {
 pub enum By {
     /// anyone but the actor who opened the item the event is on.
     SomeoneElse,
+    /// the same, with an account the source says is a person's.
+    AnotherPerson,
     /// one of these accounts, and not the actor who opened the item.
     Accounts(Vec<String>),
 }
@@ -370,8 +372,9 @@ impl TryFrom<OneOrMany> for By {
     fn try_from(written: OneOrMany) -> std::result::Result<Self, String> {
         match written {
             OneOrMany::One(word) if word == "someone else" => Ok(Self::SomeoneElse),
+            OneOrMany::One(word) if word == "another person" => Ok(Self::AnotherPerson),
             OneOrMany::One(word) => Err(format!(
-                "`by` is `someone else` or a list of accounts, not {word:?}"
+                "`by` is `someone else`, `another person`, or a list of accounts, not {word:?}"
             )),
             OneOrMany::Many(accounts) if accounts.is_empty() => {
                 Err("`by` needs at least one account".into())
@@ -387,6 +390,7 @@ impl By {
     pub fn words(&self) -> String {
         match self {
             Self::SomeoneElse => " by someone else".into(),
+            Self::AnotherPerson => " by another person".into(),
             Self::Accounts(accounts) => format!(" by {}", accounts.join(" or ")),
         }
     }

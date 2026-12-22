@@ -68,5 +68,11 @@ no verdicts.
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of
   one with `event: approval`
+- a step can ask for a person with `by: another person`, which leaves out
+  accounts the platform says are bots. where the platform doesn't say, the
+  step is `cannot tell`
+- record an account as a `user` only when the platform says it is one, and
+  keep what it said when another response leaves it out. a github bot that
+  bypassed a branch's rules was recorded as a `user`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

@@ -55,6 +55,7 @@ some more things to keep in mind:
 | does the branch require ci checks? | the `required checks` row, or a rule with `checks` |
 | did anyone push to the branch directly? | a rule with `without: [push, force push]` |
 | was every pull request into the default branch approved by someone else before the merge? | steps on `kind: change`, `when: merged`, `into: default branch` |
+| did a person approve it, and not only a bot? | the same step with `by: another person` |
 | were there as many approvers as the branch requires? | the same step with `at least: required`, or a number |
 | was the approval given after the last commit? | the same step with `after: commit` |
 | did every required check pass before the merge? | `event: check passed`, `of: required checks`, `before: merge` |
@@ -141,8 +142,10 @@ branches:
 - a step needs a `name` and an `event`. the events are `comment`, `closed`,
   `reopened`, `dismissed`, `approval`, `changes requested`, `merge`, `check
   passed`, and `check failed`. a list means any one of them.
-- `by: someone else` excludes the author of the item. `by: [alice, bob]`
-  asks for one of these accounts, also excluding the author.
+- `by: someone else` excludes the author of the item, and counts bots. `by:
+  another person` excludes bots too. use it when the user asks for a human
+  review. `by: [alice, bob]` asks for one of these accounts, also excluding the
+  author.
 - `named: [build, sast]` asks for one event per name, which is how to ask
   for ci checks by name.
 - a step with `label:` or `asset:` instead of `event:` asks for a label on
@@ -203,7 +206,11 @@ things that can affect an answer:
 - when a pack took part, the output ends with `packs:` and their versions.
   name them in your answer, since the pack decided those results.
 - `by: someone else` compares accounts, so a person with two accounts counts
-  as two people.
+  as two people. it also counts bots.
+- `by: another person` says whose account approved, not that the person did. an
+  agent that uses a person’s account counts as that person. gitlab rarely says
+  whether an approver is a bot and azure devops never does, so expect `cannot
+  tell` there.
 - deadlines count from when the item was opened, even if its label was added
   later.
 - an approval that was taken back, or followed by a request for changes,

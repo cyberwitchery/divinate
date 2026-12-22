@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use super::build::{self, Host};
 use crate::error::Result;
 use crate::model::{
-    aspect, event, kind, relation, Class, Derived, Entity, Population, Reading, Relation, Statement,
+    account, aspect, event, kind, relation, Class, Derived, Entity, Population, Reading, Relation,
+    Statement,
 };
 use crate::transcript::Transcript;
 
@@ -22,7 +23,8 @@ pub(crate) struct Actor {
     /// the source's own id for the account.
     pub id: String,
     pub login: String,
-    /// the source's word for the kind of account, such as `user` or `bot`.
+    /// the source's word for the kind of account, such as `user` or `bot`, or
+    /// [`account::UNSAID`] when it does not say.
     pub native_kind: String,
 }
 
@@ -362,7 +364,7 @@ impl<'a> Work<'a> {
 
     /// link something to the actor the source names for it.
     fn by(&mut self, from: &str, actor: &Actor, transcript: &Transcript) {
-        let entity = Entity {
+        let mut entity = Entity {
             uid: self.host.uid(kind::USER, &actor.id),
             class: Class::Actor,
             kind: kind::USER.into(),
@@ -378,6 +380,13 @@ impl<'a> Work<'a> {
             basis: relation::RECORDED.into(),
             transcripts: vec![transcript.id.clone()],
         });
+        // a source can say what an account is in one response and leave it
+        // out of another. what it said stands.
+        if let Some(met) = self.actors.get(&entity.uid) {
+            if entity.native_kind == account::UNSAID {
+                entity.native_kind.clone_from(&met.native_kind);
+            }
+        }
         self.actors.insert(entity.uid.clone(), entity);
     }
 
