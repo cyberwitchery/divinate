@@ -19,36 +19,10 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  fmt:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: rustfmt
-      - run: cargo fmt --all -- --check
-
-  clippy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-          components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test --all-features
+  rust:
+    uses: cyberwitchery/.github/.github/workflows/rust-ci.yml@0e82011625a2b276bf5b212ea110404b152f20de # main
+    with:
+      coverage-threshold: 70
 
   # keep the rust-version declared in Cargo.toml honest.
   msrv:
@@ -60,18 +34,6 @@ jobs:
           toolchain: "1.95"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo check --all-targets --all-features
-
-  doc:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo doc --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
 
   package:
     runs-on: ubuntu-latest
@@ -105,67 +67,17 @@ jobs:
       - run: target/debug/divinate verify
       - run: target/debug/divinate show
 
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-deny
-      - run: cargo deny check
-
-  coverage:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: cargo-llvm-cov
-      - run: cargo llvm-cov --all-features --lcov --output-path lcov.info --fail-under-lines 70
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: lcov.info
-          fail_ci_if_error: false
-
-  unsafe-budget:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: cyberwitchery/unsafe-budget@76075fa4d8d975ddbab7234feb00a9a751e07f29 # v0.6.1
-        with:
-          mode: check
-
-  sbom:
-    uses: cyberwitchery/.github/.github/workflows/sbom.yml@64ffd6a08c3e9626a681c8be1c8ad056765f3b85 # main
-    with:
-      mode: report
-
   success:
-    needs: [fmt, clippy, test, msrv, doc, package, dogfood, deny, coverage, unsafe-budget, sbom]
+    needs: [rust, msrv, package, dogfood]
     runs-on: ubuntu-latest
     if: always()
     steps:
       - name: check all jobs passed
         run: |
-          if [[ "${{ needs.fmt.result }}" != "success" ]] ||
-             [[ "${{ needs.clippy.result }}" != "success" ]] ||
-             [[ "${{ needs.test.result }}" != "success" ]] ||
+          if [[ "${{ needs.rust.result }}" != "success" ]] ||
              [[ "${{ needs.msrv.result }}" != "success" ]] ||
-             [[ "${{ needs.doc.result }}" != "success" ]] ||
              [[ "${{ needs.package.result }}" != "success" ]] ||
-             [[ "${{ needs.dogfood.result }}" != "success" ]] ||
-             [[ "${{ needs.deny.result }}" != "success" ]] ||
-             [[ "${{ needs.coverage.result }}" != "success" ]] ||
-             [[ "${{ needs.unsafe-budget.result }}" != "success" ]] ||
-             [[ "${{ needs.sbom.result }}" != "success" ]]; then
+             [[ "${{ needs.dogfood.result }}" != "success" ]]; then
             echo "one or more jobs failed"
             exit 1
           fi
