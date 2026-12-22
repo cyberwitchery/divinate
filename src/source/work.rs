@@ -113,7 +113,8 @@ pub(crate) struct Happened {
     pub kind: &'static str,
     /// unique among the source's events, such as `note/123`.
     pub id: String,
-    pub at: String,
+    /// when it happened, unless the source does not say.
+    pub at: Option<String>,
     pub actor: Option<Actor>,
     /// what the source calls this one event, such as the name of a check.
     pub name: Option<String>,
@@ -124,7 +125,17 @@ impl Happened {
         Self {
             kind,
             id,
-            at: at.into(),
+            at: Some(at.into()),
+            actor: None,
+            name: None,
+        }
+    }
+
+    pub fn untimed(kind: &'static str, id: String) -> Self {
+        Self {
+            kind,
+            id,
+            at: None,
             actor: None,
             name: None,
         }
@@ -139,6 +150,21 @@ impl Happened {
         self.name = Some(name.into());
         self
     }
+}
+
+/// one deployment as the source recorded it.
+pub(crate) struct Deployment<'a> {
+    pub id: String,
+    pub name: String,
+    /// what the deployment is, its statuses, its run, and the run's reviews.
+    pub value: Value,
+    pub creator: Option<Actor>,
+    pub deployed: Happened,
+    /// the approvals of its environment, or why they are not known.
+    pub approvals: std::result::Result<Vec<Happened>, String>,
+    pub listing: &'a Transcript,
+    /// every transcript the deployment was read from.
+    pub from: Vec<&'a Transcript>,
 }
 
 /// another item that refers to this one.
@@ -326,7 +352,7 @@ impl<'a> Work<'a> {
             native_kind: happened.kind.into(),
             name: happened.name.unwrap_or_else(|| id.clone()),
             parent: Some(parent.into()),
-            occurred_at: Some(happened.at),
+            occurred_at: happened.at,
         });
         if let Some(actor) = &happened.actor {
             self.by(&id, actor, from);
@@ -425,6 +451,61 @@ impl<'a> Work<'a> {
         });
         self.derived.statements.push(events);
         self.members.entry(aspect.to_owned()).or_default().push(id);
+        Ok(())
+    }
+
+    /// record one deployment: what it is, who created it and when, and the
+    /// approvals of its environment or why they are not known.
+    pub fn deployment(&mut self, deployment: Deployment) -> Result<()> {
+        let id = self.host.uid(kind::DEPLOYMENT, &deployment.id);
+        self.derived.entities.push(Entity {
+            uid: id.clone(),
+            class: Class::Product,
+            kind: kind::DEPLOYMENT.into(),
+            native_kind: kind::DEPLOYMENT.into(),
+            name: deployment.name,
+            parent: Some(self.scope.uid.clone()),
+            occurred_at: None,
+        });
+        self.derived.statements.push(build::state(
+            &id,
+            aspect::DEPLOYMENT,
+            Reading::recorded(deployment.value)?,
+            &deployment.from,
+        ));
+        if let Some(creator) = &deployment.creator {
+            self.by(&id, creator, deployment.listing);
+        }
+        let from = deployment
+            .from
+            .last()
+            .copied()
+            .unwrap_or(deployment.listing);
+        let mut events = vec![self.event(&id, deployment.deployed, deployment.listing)];
+        let value = match deployment.approvals {
+            Ok(approvals) => {
+                for approval in approvals {
+                    events.push(self.event(&id, approval, from));
+                }
+                json!({ "members": events })
+            }
+            Err(reason) => json!({ "members": events, "unread": { event::APPROVAL: reason } }),
+        };
+        let mut events = build::state(
+            &id,
+            aspect::EVENTS,
+            Reading::recorded(value)?,
+            &deployment.from,
+        );
+        events.population = Some(Population {
+            of: kind::EVENT.into(),
+            interval: None,
+        });
+        self.derived.statements.push(events);
+        self.members
+            .entry(aspect::DEPLOYMENTS.to_owned())
+            .or_default()
+            .push(id);
         Ok(())
     }
 

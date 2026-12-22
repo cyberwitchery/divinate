@@ -29,6 +29,8 @@ pub mod kind {
     pub const EVENT: &str = "event";
     /// a version of the software as it was given out, with what was attached to it.
     pub const RELEASE: &str = "release";
+    /// a commit put into an environment, such as `production`.
+    pub const DEPLOYMENT: &str = "deployment";
 }
 
 /// kinds of event that mean the same in every source that has them.
@@ -64,6 +66,8 @@ pub mod event {
     pub const CHECK_FAILED: &str = "check failed";
     /// a release was given out.
     pub const PUBLISHED: &str = "published";
+    /// a commit was put into an environment.
+    pub const DEPLOYED: &str = "deployed";
     /// a branch was updated without merging a change.
     pub const PUSH: &str = "push";
     /// a branch's history was rewritten.
@@ -111,6 +115,10 @@ pub mod aspect {
     pub const COMMIT: &str = "commit";
     /// the run that built each file attached to a release, and how it ended.
     pub const BUILD: &str = "build";
+    /// the deployments created under a scope during a period.
+    pub const DEPLOYMENTS: &str = "deployments";
+    /// what a deployment is: its environment, commit, statuses, and run.
+    pub const DEPLOYMENT: &str = "deployment";
     /// every update of a branch during a period: merges and pushes.
     pub const UPDATES: &str = "updates";
     /// what a ticket is: its title, labels, and whether it is open.
@@ -123,7 +131,7 @@ pub mod aspect {
     pub const EVENTS: &str = "events";
 
     /// the order aspects are shown in under one entity.
-    pub const ORDER: [&str; 16] = [
+    pub const ORDER: [&str; 17] = [
         PROJECTS,
         PROJECT,
         REPOSITORIES,
@@ -133,6 +141,7 @@ pub mod aspect {
         MERGED_CHANGES,
         FINDINGS,
         RELEASES,
+        DEPLOYMENTS,
         UPDATES,
         BRANCH_PROTECTION,
         BRANCH_RULES,

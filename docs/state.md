@@ -254,6 +254,42 @@ different runs give two entries. the statement has a note naming every file
 with a gap. `head_sha` is the commit the run built, which a rule can compare
 with the `commit` statement’s.
 
+a github repository has a `deployments` statement listing the deployments
+created in the period. each one has a statement with the aspect `deployment`,
+as github answered when it was read, with its statuses oldest first:
+
+```json
+{
+  "id": 7052302445,
+  "environment": "pypi",
+  "labels": ["pypi"],
+  "sha": "fe844e0e8bcd0bd0f3b4bae52adedafdf6251005",
+  "ref": "v0.6.2",
+  "task": "deploy",
+  "created_at": "2026-10-13T23:08:26Z",
+  "creator": "hellerve",
+  "statuses": [
+    { "state": "in_progress", "created_at": "2026-10-13T23:08:30Z", "creator": "hellerve" },
+    { "state": "success", "created_at": "2026-10-13T23:08:58Z", "creator": "hellerve" }
+  ],
+  "run": { "repository": "cyberwitchery/familiar", "id": 38482246325 },
+  "reviews": []
+}
+```
+
+`labels` holds the environment, so a process can pick deployments by it.
+`statuses`, `run`, and `reviews` are each an object with only a `gap` when
+they aren’t known: the statuses couldn’t be read, no status names a run (or
+the statuses name more than one, listed in `runs`, or a link that isn’t a
+github actions run of the repository, kept as `link`), or the run’s reviews
+couldn’t be read. a review is `{ "state", "user", "comment" }`, where `state`
+is `approved`, `rejected`, or `pending`. `inactive` means a later deployment
+to the same environment superseded this one, not that it failed.
+
+a deployment’s `events` statement has `deployed`, at `created_at` by its
+creator, and one `approval` per approved review, by its reviewer and without
+a time. when the reviews aren’t known, `unread` says why for `approval`.
+
 the second has the aspect `events` and lists the events that happened to it.
 when a part of them couldn’t be read (say the ci results, while the reviews
 could), its value has an `unread` entry with the kinds of event that are
