@@ -3449,3 +3449,163 @@ fn no_bypass_is_told_only_from_a_reading_of_the_whole_period() {
         )
     );
 }
+
+const ON_MAIN: &str = r#"{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}}"#;
+
+/// one version of ruleset 5: when it was made, whether it was active, its
+/// conditions, and the approvals and the check it requires.
+type Version<'a> = (&'a str, &'a str, &'a str, u64, &'a str);
+
+/// `repository`, with main governed by ruleset 5, made at `created` and now as
+/// the last of `versions` says. change 2 went into main at 12:00 on 19 march,
+/// with one approval and the check `build`.
+fn ruled(created: &str, versions: &[Version]) -> BTreeMap<String, (u16, String)> {
+    let mut responses = repository(3);
+    let rules = |(_, _, _, approvals, check): &Version, of: &str| {
+        format!(
+            r#"[{{"type":"pull_request","parameters":{{"required_approving_review_count":{approvals}}}{of}}},{{"type":"required_status_checks","parameters":{{"required_status_checks":[{{"context":"{check}"}}]}}{of}}}]"#
+        )
+    };
+    let now = versions.last().unwrap();
+    responses.insert(
+        format!("{API}/rules/branches/main?per_page=100"),
+        (200, rules(now, r#","ruleset_source_type":"Repository","ruleset_source":"example/service","ruleset_id":5"#)),
+    );
+    responses.insert(
+        format!("{API}/rulesets/5"),
+        (200, format!(r#"{{"id":5,"source_type":"Repository","source":"example/service","enforcement":"active","conditions":{},"created_at":"{created}","updated_at":"{}"}}"#, now.2, now.0)),
+    );
+    let mut listed = Vec::new();
+    for (id, version) in (1..).zip(versions) {
+        let (at, enforcement, conditions, ..) = version;
+        listed.push(format!(
+            r#"{{"version_id":{id},"actor":{{"id":5,"type":"User"}},"updated_at":"{at}"}}"#
+        ));
+        responses.insert(
+            format!("{API}/rulesets/5/history/{id}"),
+            (200, format!(r#"{{"version_id":{id},"actor":{{"id":5,"type":"User"}},"updated_at":"{at}","state":{{"target":"branch","enforcement":"{enforcement}","conditions":{conditions},"rules":{}}}}}"#, rules(version, ""))),
+        );
+    }
+    listed.reverse();
+    responses.insert(
+        format!("{API}/rulesets/5/history?per_page=100"),
+        page(&listed),
+    );
+    responses
+}
+
+const AS_REQUIRED: &str = "process: p\nitems:\n  kind: change\n  when: merged\n  into: default branch\nsteps:\n  - name: reviewed\n    event: approval\n    at least: required\n    before: merge\n  - name: validated\n    event: check passed\n    of: required checks\n    before: merge\n";
+const LONG_AGO: &str = "2025-09-01T08:00:00Z";
+const BEFORE_MERGE: &str = "2026-03-19T11:59:59Z";
+const AT_MERGE: &str = "2026-03-19T13:00:00+01:00";
+const AFTER_MERGE: &str = "2026-03-19T12:00:01Z";
+
+#[test]
+fn a_change_is_held_to_each_ruleset_as_it_was_at_its_merge() {
+    let met = (LONG_AGO, "active", ON_MAIN, 1, "build");
+    let unmet = |at: &'static str| (at, "active", ON_MAIN, 2, "deploy");
+    let met_at = |at: &'static str| (at, "active", ON_MAIN, 1, "build");
+    let off = |at: &'static str| (at, "disabled", ON_MAIN, 2, "deploy");
+    let moved = |at: &'static str| {
+        (
+            at,
+            "active",
+            r#"{"ref_name":{"include":["refs/heads/x"],"exclude":[]}}"#,
+            2,
+            "deploy",
+        )
+    };
+    for (created, versions, expected) in [
+        (LONG_AGO, vec![met], ["kept", "kept"]),
+        // what was asked for after the merge does not count against it, or for it.
+        (LONG_AGO, vec![met, unmet(AFTER_MERGE)], ["kept", "kept"]),
+        (
+            LONG_AGO,
+            vec![unmet(LONG_AGO), met_at(AFTER_MERGE)],
+            ["broken", "broken"],
+        ),
+        (
+            LONG_AGO,
+            vec![met, unmet(BEFORE_MERGE)],
+            ["broken", "broken"],
+        ),
+        (LONG_AGO, vec![met, unmet(AT_MERGE)], ["broken", "broken"]),
+        (
+            LONG_AGO,
+            vec![met, unmet(BEFORE_MERGE), met_at(AFTER_MERGE)],
+            ["broken", "broken"],
+        ),
+        // it asked for nothing while it was off, or before it was made.
+        (
+            LONG_AGO,
+            vec![off(LONG_AGO), unmet(AFTER_MERGE)],
+            ["kept", "n/a"],
+        ),
+        (AFTER_MERGE, vec![unmet(AFTER_MERGE)], ["kept", "n/a"]),
+        // it is known to have been something else, and not what.
+        (
+            LONG_AGO,
+            vec![moved(LONG_AGO), met_at(AFTER_MERGE)],
+            ["cannot tell", "cannot tell"],
+        ),
+        (
+            "2026-02-01T00:00:00Z",
+            vec![met_at(AFTER_MERGE)],
+            ["cannot tell", "cannot tell"],
+        ),
+    ] {
+        let (collection, transcripts) = collect(&ruled(created, &versions));
+        let report = checked_with(AS_REQUIRED, &collection);
+        assert_eq!(report.rows[0].item, "github:example/service#2");
+        assert_eq!(labels(&report.rows[0]), expected, "{created} {versions:?}");
+        let state = tempfile::tempdir().unwrap();
+        record::store(state.path(), &collection, &transcripts).unwrap();
+        assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+    }
+}
+
+#[test]
+fn what_has_no_history_still_counts_as_it_was_read() {
+    let met = (LONG_AGO, "active", ON_MAIN, 1, "build");
+    let unmet = (AFTER_MERGE, "active", ON_MAIN, 2, "deploy");
+    // without its history, the ruleset counts as it is now.
+    let mut unread = ruled(LONG_AGO, &[met, unmet]);
+    unread.insert(format!("{API}/rulesets/5/history?per_page=100"), denied());
+    let report = checked_with(AS_REQUIRED, &collect(&unread).0);
+    assert_eq!(labels(&report.rows[0]), ["broken", "broken"]);
+    // classic protection has none, and asks for more than the ruleset did.
+    let classic = |approvals: u64| {
+        let mut responses = ruled(LONG_AGO, &[met, unmet]);
+        responses.insert(
+            format!("{API}/branches/main/protection"),
+            (200, format!(r#"{{"required_pull_request_reviews":{{"required_approving_review_count":{approvals}}}}}"#)),
+        );
+        collect(&responses).0
+    };
+    let today = classic(2);
+    let report = checked_with(AS_REQUIRED, &today);
+    assert_eq!(labels(&report.rows[0]), ["broken", "kept"]);
+
+    // two readings around the merge that differ only in the ruleset are told
+    // apart by its history. ones that differ in classic protection are not.
+    let sampled = |mut collection: Collection, at: &str| {
+        collection.contents.completed_at = at.into();
+        collection
+    };
+    let earlier = |collection| sampled(collection, "2026-03-18T00:00:00Z");
+    let outcomes = |now: &Collection, before: Collection| {
+        let process = definition(AS_REQUIRED).unwrap();
+        let report = process::check(&process, now, &[before]).unwrap();
+        labels(&report.rows[0])
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let now = collect(&ruled(LONG_AGO, &[met, unmet])).0;
+    let then = || earlier(collect(&ruled(LONG_AGO, &[met])).0);
+    assert_eq!(outcomes(&now, then()), ["kept", "kept"]);
+    assert_eq!(
+        outcomes(&today, earlier(classic(1))),
+        ["cannot tell", "kept"]
+    );
+}

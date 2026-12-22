@@ -18,6 +18,8 @@ no verdicts.
   period with who made it. without a token that may administer the ruleset,
   or when github's history doesn't reach back to the start of the period, it
   is a gap with the reason
+- on github, hold a merged change to each ruleset as it was at the merge, where
+  its history could be read, instead of as it was when it was next collected
 - `show` says a ruleset was made after the start of the period, with how many
   of its versions github still lists, not that it is unchanged or changed
 - record every statement as a value or as a gap with its reason, and keep every
