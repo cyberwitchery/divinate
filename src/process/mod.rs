@@ -21,6 +21,7 @@ pub use check::{check, check_with};
 pub use render::{coverage, render, summary};
 
 use crate::error::{Error, Result};
+use crate::model::event;
 use crate::model::Interval;
 
 #[derive(Debug, Deserialize)]
@@ -652,6 +653,9 @@ pub fn parse_with(text: &str, origin: &Path, shared: &Frameworks) -> Result<Proc
                 rule.name
             )));
         }
+        if let Some(without) = &rule.without {
+            known_on_branches(&rule.name, without)?;
+        }
     }
     Ok(process)
 }
@@ -675,6 +679,24 @@ impl Process {
             .chain(measures)
             .map(|(name, maps)| (name.as_str(), maps.as_slice()))
     }
+}
+
+/// refuse a kind of event that never happens to a branch. a rule that asked
+/// for none of it would always be kept.
+fn known_on_branches(rule: &str, without: &Events) -> Result<()> {
+    let known = [event::MERGE, event::PUSH, event::FORCE_PUSH, event::BYPASS];
+    let unknown = without
+        .0
+        .iter()
+        .find(|kind| !known.contains(&kind.as_str()));
+    let named = match unknown {
+        Some(kind) => format!("{kind:?}"),
+        None if without.0.is_empty() => "nothing".into(),
+        None => return Ok(()),
+    };
+    Err(Error::Invalid(format!(
+        "branch rule {rule:?}: `without` takes `merge`, `push`, `force push`, or `bypass`, not {named}"
+    )))
 }
 
 /// refuse a mapping to a framework or requirement the process does not declare.
