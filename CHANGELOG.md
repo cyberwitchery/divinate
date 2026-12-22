@@ -77,5 +77,7 @@ no verdicts.
 - record an account as a `user` only when the platform says it is one, and
   keep what it said when another response leaves it out. a github bot that
   bypassed a branch's rules was recorded as a `user`
+- on github, read the check runs and commit statuses of a pull request in a
+  repository whose object format is sha-256
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

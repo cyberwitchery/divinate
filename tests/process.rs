@@ -6,6 +6,7 @@ use std::fs;
 use divinate::error::Result;
 use divinate::process::{self, Outcome};
 use divinate::record::{self, Collection};
+use divinate::source::github::{CHECK_RUNS, STATUSES};
 use divinate::verify;
 
 mod common;
@@ -921,6 +922,51 @@ steps:
         validated(&responses)["github:example/service#8"],
         Outcome::Broken("no check passed for build before the merge".into())
     );
+}
+
+#[test]
+fn the_checks_of_a_change_are_read_by_a_sha_1_or_a_sha_256_commit_id() {
+    let text = "process: p\nitems:\n  kind: change\n  when: merged\nsteps:\n  - name: validated\n    event: check passed\n    before: merge\n";
+    let head = format!("{}2", &HEAD[..39]);
+    // what a step says of change 2 when github names this commit as its head,
+    // and how many readings of that commit were made.
+    let validated = |proposed: &str| {
+        let responses = repository(3)
+            .into_iter()
+            .map(|(url, (status, body))| {
+                let body = body.replace(&head, proposed);
+                (url.replace(&head, proposed), (status, body))
+            })
+            .collect();
+        let (collection, transcripts) = collect(&responses);
+        let report = checked_with(text, &collection);
+        let row = report
+            .rows
+            .iter()
+            .find(|row| row.item == "github:example/service#2")
+            .unwrap();
+        let read = transcripts
+            .iter()
+            .filter(|transcript| transcript.contents.subject == row.item)
+            .filter(|transcript| {
+                [CHECK_RUNS, STATUSES].contains(&transcript.contents.resource.as_str())
+            })
+            .count();
+        (labels(row), read)
+    };
+    let long = format!("{head}{}", &HEAD[..24]);
+    assert_eq!(long.len(), 64);
+    for id in [&head, &long] {
+        assert_eq!(validated(id), (vec!["kept"], 2), "{id}");
+    }
+    // anything else is not a commit id, and no url is built from it.
+    for refused in [
+        long[..63].to_owned(),
+        format!("{long}0"),
+        format!("{}/../x", &long[..59]),
+    ] {
+        assert_eq!(validated(&refused), (vec!["cannot tell"], 0), "{refused}");
+    }
 }
 
 #[test]
