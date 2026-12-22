@@ -195,7 +195,7 @@ pub(super) fn target(reading: &Transcript) -> Option<Target> {
 }
 
 /// whether a sha is a git object id: sha-1 or sha-256, in lowercase hex.
-fn object_id(sha: &str) -> bool {
+pub(super) fn object_id(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64)
         && sha
             .bytes()

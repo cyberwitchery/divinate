@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::capture::{CHECK_RUNS, FILES, PULL_REQUEST, STATUSES, TIMELINE, WORK_ITEMS};
+use super::releases::object_id;
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::source::build::{self, find, Span};
@@ -62,10 +63,13 @@ pub(super) fn base(pull: &Transcript) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// the commit a pull request proposes, from its own transcript.
+/// the commit a pull request proposes, from its own transcript, when it is a
+/// git object id.
 pub(super) fn head(pull: &Transcript) -> Option<String> {
-    let sha = build::peek(pull)?["head"]["sha"].as_str()?.to_owned();
-    (sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(sha)
+    build::peek(pull)?["head"]["sha"]
+        .as_str()
+        .filter(|sha| object_id(sha))
+        .map(str::to_owned)
 }
 
 /// derive the tickets and changes of one repository, their events, the actors
