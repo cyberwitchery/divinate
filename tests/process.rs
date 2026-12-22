@@ -822,6 +822,31 @@ fn a_step_that_cannot_be_checked_is_refused_when_it_is_read() {
 }
 
 #[test]
+fn a_branch_rule_is_refused_when_it_names_an_event_branches_do_not_have() {
+    let without = |kinds: &str| {
+        definition(&format!(
+            "process: p\nbranches:\n  - name: r\n    without: {kinds}\n"
+        ))
+    };
+    for kinds in ["push", "[merge, push, force push, bypass]"] {
+        assert!(without(kinds).is_ok(), "{kinds}");
+    }
+    for (kinds, named) in [
+        ("pussh", "\"pussh\""),
+        ("[push, approval]", "\"approval\""),
+        ("[]", "nothing"),
+    ] {
+        let refused = without(kinds).map(|_| ()).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!(
+                "branch rule \"r\": `without` takes `merge`, `push`, `force push`, or `bypass`, not {named}"
+            )),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
 fn a_change_is_held_to_the_policy_read_closest_after_its_merge() {
     let protection = |approvals: u64| {
         (

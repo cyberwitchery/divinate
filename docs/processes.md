@@ -410,7 +410,7 @@ every rule has a `name` and exactly one of these:
 |---|---|
 | `approvals` | the branch requires at least this many approvals before a merge |
 | `checks` | the branch requires at least this many checks before a merge |
-| `without` | none of these events happened on the branch in the period: `push`, `force push`, or `bypass` |
+| `without` | none of these events happened on the branch in the period: `merge`, `push`, `force push`, or `bypass`. any other word is refused |
 | `setting` | the branch has this setting, one of those below |
 
 `setting` names one setting of the branch, read from what the platform

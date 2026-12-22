@@ -57,6 +57,8 @@ no verdicts.
 - on github, read the workflow run that built each file attached to a
   release, as its provenance attestation names it, and let a step ask whether
   those runs succeeded with `build: succeeded`
+- refuse a branch rule whose `without` names no event, or one that never happens
+  to a branch, since such a rule was always kept
 - on github, read each update of a branch that bypassed its rules, with who
   made it and when, and let a branch rule ask for none with `without: bypass`.
   github keeps them for one month
