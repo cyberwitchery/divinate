@@ -62,7 +62,7 @@ listed in [reading the record](record.md): `comment`, `closed`, `approval`,
 |---|---|
 | `name` | what the step is called in the output |
 | `event` | the event that has to happen. a list such as `[closed, dismissed]` means any one of them |
-| `by` | `someone else` means anyone but the person who opened the item. a list of account names such as `[alice, bob]` means one of them (and still not the person who opened the item) |
+| `by` | `someone else` means anyone but the person who opened the item, bots included. `another person` leaves the [bots](#people-and-bots) out. a list of account names such as `[alice, bob]` means one of them (and still not the person who opened the item) |
 | `named` | one such event for each of these names. this is how you ask for a ci check by its name |
 | `within` | how long after the item was opened, such as `7d` or `12h` |
 | `before` | the event it has to come before, such as `merge` |
@@ -161,6 +161,37 @@ github:cyberwitchery/sbom-diff#171  broken       kept
 `#168` is `cannot tell` because github answered one request of that run with
 an error, so divinate doesn’t know which files the pull request touched. it
 keeps it in the list for that reason.
+
+### people and bots
+
+when a program can approve pull requests, such as a review bot or a coding
+agent, `by: someone else` counts its approval like any other. `by: another
+person` only counts an account that the platform says is a person’s, and not
+the one that opened the item:
+
+```yaml
+steps:
+  - name: reviewed by a person
+    event: approval
+    by: another person
+    after: commit
+    before: merge
+```
+
+an account the platform says is a bot’s never counts. when the platform
+doesn’t say which of the two an account is, the step is `cannot tell`, unless
+the answer is the same either way:
+
+| | github | gitlab | azure devops |
+|---|---|---|---|
+| people and bots told apart | yes | only when another response of the collection says it, such as a merge request the approver opened | no |
+
+a collection made by a version of divinate that didn’t keep this apart is
+`cannot tell` as well. collect again to get an answer.
+
+`another person` is about the account, not about who used it. an agent that
+works through a person’s account looks like that person to the platform, and
+to divinate. to rule that out, agents need accounts of their own.
 
 ### patterns
 
@@ -342,8 +373,9 @@ the outcomes:
 a review names the run and the environment, not the deployment. when one run
 makes several deployments to the same environment, an approval counts for each
 of them that ran. an approval can also come from an app, such as a custom
-protection rule, and `by: someone else` counts it. `by: [alice, bob]` accepts
-only the accounts it names.
+protection rule, and `by: someone else` counts it. `by: another person` leaves
+out an app that github says is a bot, and `by: [alice, bob]` accepts only the
+accounts it names.
 
 github doesn’t say when a review was given. so a step that puts an approval
 in time, with `within`, `before`, or `after`, is `cannot tell` for a
@@ -614,8 +646,8 @@ like `{"outcome": "broken", "reason": "..."}`, and the outcomes are `kept`,
 
 ## good to know
 
-- `someone else` compares accounts. a person with two accounts counts as two
-  people.
+- `someone else` and `another person` compare accounts. a person with two
+  accounts counts as two people.
 - `within` counts from the moment the item was opened. a ticket that got its
   `security` label a week after it was opened has already used up that week.
 - `check passed` looks at the checks on the last commit of the pull request.

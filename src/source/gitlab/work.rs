@@ -10,7 +10,7 @@ use super::capture::{
     RELEASES, STATE_EVENTS,
 };
 use crate::error::Result;
-use crate::model::{aspect, event, kind, relation, Entity};
+use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::source::build::{find, items, list, single, Span};
 use crate::source::work::{Actor, Details, Happened, Item, Reference, Release, Target, Work};
 use crate::transcript::Transcript;
@@ -309,10 +309,11 @@ fn actor(user: &Value) -> Option<Actor> {
     Some(Actor {
         id: user["id"].as_u64()?.to_string(),
         login: user["username"].as_str()?.to_owned(),
-        native_kind: if user["bot"] == Value::Bool(true) {
-            "bot"
-        } else {
-            "user"
+        // gitlab leaves `bot` out of some responses, such as the approvals.
+        native_kind: match user["bot"].as_bool() {
+            Some(true) => account::BOT,
+            Some(false) => account::USER,
+            None => account::UNSAID,
         }
         .into(),
     })

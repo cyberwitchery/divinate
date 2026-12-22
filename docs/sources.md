@@ -77,6 +77,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | checks on a change | check runs and commit statuses | pipelines, and the jobs on the latest commit | policy evaluations |
 | branch updates | the branch’s activity | push events | pushes |
 | updates that bypassed a branch’s rules | rule suites | not read | not read |
+| whether an account is a person’s or a bot’s | the account’s type | the account’s `bot` flag, where a response has it | not read |
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
 | changed files | the pull request’s file list | the merge request’s diffs | |
 | releases | releases and their assets | releases and their asset links | |
@@ -113,6 +114,9 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
 - **scanners that are off.** a scanner that isn’t enabled shows up as `no
   findings` with a note saying so.
 - **reviews.** a dismissed review is recorded as `approval withdrawn`.
+- **people and bots.** github gives the type of each account, `User` or `Bot`,
+  and divinate keeps it. the list of bypasses names accounts without one, so
+  an account that shows up nowhere else is neither.
 - **commit times.** github knows when a commit was made, and that can be long
   before it was pushed to the pull request. divinate uses the order of commits
   and the commit each review looked at, so a commit that came after a review
@@ -171,6 +175,10 @@ back to `GITLAB_TOKEN`.
   that were given and taken back earlier, and the times commits were added,
   come from the system notes on the merge request (“approved this merge
   request”). divinate reads the english notes that gitlab.com writes.
+- **people and bots.** gitlab says whether an account is a bot’s for whoever
+  opened a merge request, but not in its list of approvals. an approver that no
+  other response describes is neither, and a step with `by: another person`
+  answers `cannot tell` for them.
 - **checks.** every pipeline of a merge request is recorded as a check called
   `pipeline`. the jobs of the pipelines that ran on the latest commit are
   recorded as checks under their own names, so a rule can ask for `secret-scan` or `sast` specifically.
@@ -203,6 +211,8 @@ visible parts of public projects.
   from the work item’s comment count, and their text isn’t read.
 - **reviews.** a vote that was reset to zero is recorded as `approval
   withdrawn`, and a push to a pull request as a `commit`.
+- **people and bots.** azure devops doesn’t say whether an account is a
+  person’s, so a step with `by: another person` never finds one there.
 - **merges.** a push counts as a merge when it ends on the merge commit of a
   completed pull request. force pushes look like ordinary pushes.
 - **account names** are email addresses on azure devops, and they end up in

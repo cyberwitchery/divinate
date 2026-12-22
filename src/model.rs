@@ -33,6 +33,16 @@ pub mod kind {
     pub const DEPLOYMENT: &str = "deployment";
 }
 
+/// what an account is, as its source says it. any other word is the source's own.
+pub mod account {
+    /// a person's account. it says whose account acted, not that the person did.
+    pub const USER: &str = "user";
+    /// an account a program acts through.
+    pub const BOT: &str = "bot";
+    /// an account whose source did not say which of the two it is.
+    pub const UNSAID: &str = "account";
+}
+
 /// kinds of event that mean the same in every source that has them.
 pub mod event {
     pub const OPENED: &str = "opened";

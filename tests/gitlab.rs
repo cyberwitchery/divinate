@@ -212,6 +212,33 @@ fn the_definition_written_for_github_checks_a_gitlab_project() {
 }
 
 #[test]
+fn an_approver_is_a_person_or_a_bot_when_gitlab_says_so_anywhere() {
+    // the approvals name an account without `bot`. other responses have it.
+    let outcome = |said: &str| {
+        let mut responses = project(3);
+        let notes = responses
+            .get_mut(&format!(
+                "{API}/projects/7/issues/1/notes?sort=asc&per_page=100"
+            ))
+            .unwrap();
+        let author = user(3);
+        assert!(notes.1.contains(&author));
+        notes.1 = notes
+            .1
+            .replace(&author, &author.replace('}', &format!("{said}}}")));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("process.yaml");
+        fs::write(&path, DEFINITION.replace("someone else", "another person")).unwrap();
+        let (collection, _) = collect(&responses);
+        let report = process::check(&process::load(&path).unwrap(), &collection, &[]).unwrap();
+        report.rows[0].outcomes[2].clone()
+    };
+    assert_eq!(outcome(r#","bot":false"#), Outcome::Kept);
+    assert_eq!(outcome(r#","bot":true"#).label(), "broken");
+    assert_eq!(outcome("").label(), "cannot tell");
+}
+
+#[test]
 fn one_unreadable_reading_about_an_item_leaves_its_steps_unknown() {
     let mut responses = project(3);
     let denied = (403, r#"{"message":"403 Forbidden"}"#.to_owned());
