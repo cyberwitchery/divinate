@@ -23,6 +23,7 @@ pub fn render(report: &Report) -> String {
             Ok(selected) => {
                 let when = match selected.when {
                     When::Opened if selected.kind == "release" => "published",
+                    When::Opened if selected.kind == "deployment" => "created",
                     When::Opened => "opened",
                     When::Merged => "merged",
                 };

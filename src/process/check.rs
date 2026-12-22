@@ -1238,6 +1238,9 @@ impl<'a> Index<'a> {
                 target.name
             )));
         }
+        if let Some(outcome) = self.held_back(target) {
+            return Ok(outcome);
+        }
         if let Some(outcome) = unread(step, read, target) {
             return Ok(outcome);
         }
@@ -1245,7 +1248,8 @@ impl<'a> Index<'a> {
             .events
             .get(target.uid.as_str())
             .map_or(&[][..], Vec::as_slice);
-        // a deployment is over once it is made: what it lacks then, it lacks.
+        // a deployment that was not held back is over once it is made: what it
+        // lacks then, it lacks.
         let closed = [event::CLOSED, event::DEPLOYED]
             .into_iter()
             .find(|kind| events.iter().any(|event| event.kind == *kind));
@@ -1298,6 +1302,34 @@ impl<'a> Index<'a> {
         Ok(match (outcome, caveat) {
             (Outcome::Kept, Some(caveat)) => Outcome::CannotTell(caveat),
             (outcome, _) => outcome,
+        })
+    }
+
+    /// why no step applies to a deployment that a gate held back: it still
+    /// waits, or it ended without running. `None` for one that ran or never
+    /// waited, and for every other item. an approval is given per run and
+    /// environment, so it says nothing about a deployment that never ran.
+    fn held_back(&self, target: &Entity) -> Option<Outcome> {
+        let read = self.derived.statement(&target.uid, aspect::DEPLOYMENT)?;
+        let statuses = read.reading.value()?["statuses"].as_array()?;
+        let states = statuses
+            .iter()
+            .filter_map(|status| status["state"].as_str())
+            .collect::<Vec<_>>();
+        let waited = states.iter().rposition(|state| *state == "waiting")?;
+        let since = &states[waited + 1..];
+        // github sets only a deployment that succeeded to `inactive`.
+        let ran = ["queued", "in_progress", "success", "inactive"];
+        if since.iter().any(|state| ran.contains(state)) {
+            return None;
+        }
+        Some(match since.last() {
+            None | Some(&"pending") => {
+                Outcome::Pending("it was still waiting to run when it was read".into())
+            }
+            Some(state) => Outcome::NotApplicable(format!(
+                "it never ran: its status went from waiting to {state}"
+            )),
         })
     }
 

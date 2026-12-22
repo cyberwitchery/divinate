@@ -151,8 +151,9 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   period, one per file attached to a release in it, and for each release one
   for its tag, one per annotated tag, one per branch read, and one per
   distinct run its files’ provenance names, usually one. deployments take one
-  request per hundred, one per deployment in the period, and one per distinct
-  run their statuses name.
+  request per hundred the repository ever made, however short the period, one
+  per deployment in the period, and one per distinct run their statuses name.
+  on a repository that deploys often, this can be hundreds of requests.
 
 ## gitlab
 

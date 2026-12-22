@@ -331,11 +331,19 @@ approval by whoever created the deployment.
 the outcomes:
 
 - **kept** when there is such an approval.
-- **broken** when there isn’t. a deployment is over once it is made, so a
-  missing approval is broken, not pending.
+- **broken** when the deployment ran and there isn’t.
+- **pending** when the deployment was still waiting to run when it was read.
+- **n/a** when it waited and never ran, for example because a reviewer
+  rejected it.
 - **cannot tell** when no status names a run, the statuses name something that
   isn’t a github actions run of the repository, the statuses or the run’s
   reviews couldn’t be read, or the platform doesn’t read deployments.
+
+a review names the run and the environment, not the deployment. when one run
+makes several deployments to the same environment, an approval counts for each
+of them that ran. an approval can also come from an app, such as a custom
+protection rule, and `by: someone else` counts it. `by: [alice, bob]` accepts
+only the accounts it names.
 
 github doesn’t say when a review was given. so a step that puts an approval
 in time, with `within`, `before`, or `after`, is `cannot tell` for a

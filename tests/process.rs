@@ -3177,3 +3177,142 @@ fn a_deployment_is_approved_by_a_review_of_its_run_for_its_environment() {
         ["kept", "kept", "cannot tell", "cannot tell"]
     );
 }
+
+/// one deployment whose statuses went through `states`, made by a run with
+/// `reviews`.
+fn gated(states: &[&str], reviews: (u16, String)) -> Collection {
+    let listed = states
+        .iter()
+        .zip(1..)
+        .map(|(state, id)| {
+            let at = format!("2026-03-20T10:{id:02}:00Z");
+            status(id, state, &at, &format!("{RUNS}/601/job/1"))
+        })
+        .collect::<Vec<_>>();
+    gated_by(&listed, reviews)
+}
+
+/// `gated`, with the statuses as github answers them.
+fn gated_by(listed: &[String], reviews: (u16, String)) -> Collection {
+    let mut responses = repository(3);
+    responses.insert(
+        format!("{API}/deployments?per_page=100"),
+        page(&[deployment(31, "production", "2026-03-20T10:00:00Z")]),
+    );
+    let (url, answer) = statuses(31, listed);
+    responses.insert(url, answer);
+    responses.insert(format!("{API}/actions/runs/601/approvals"), reviews);
+    common::collect("github:example/service", FROM, NOW, |url| {
+        common::answer(responses.get(url), url)
+    })
+    .0
+}
+
+const APPROVED: &str = "process: deployments\nitems:\n  kind: deployment\nsteps:\n  - name: approved\n    event: approval\n    by: someone else\n";
+
+#[test]
+fn a_deployment_that_never_ran_is_not_judged_by_the_reviews_of_its_run() {
+    let mixed = || {
+        page(&[
+            review("approved", 2, "production"),
+            review("rejected", 3, "production"),
+        ])
+    };
+    let outcome = |states: &[&str], reviews| {
+        let report = checked_with(APPROVED, &gated(states, reviews));
+        assert_eq!(report.rows.len(), 1);
+        report.rows[0].outcomes[0].clone()
+    };
+    let waiting = Outcome::Pending("it was still waiting to run when it was read".into());
+    let stopped =
+        Outcome::NotApplicable("it never ran: its status went from waiting to failure".into());
+    let unapproved = Outcome::Broken("deployed without approval by someone else".into());
+    for (states, reviews, expected) in [
+        (&["waiting"][..], page(&[]), &waiting),
+        (&["waiting"], mixed(), &waiting),
+        (&["waiting", "pending"], page(&[]), &waiting),
+        (&["waiting", "failure"], mixed(), &stopped),
+        (&["waiting", "failure"], denied(), &stopped),
+        (&["queued", "waiting", "failure"], page(&[]), &stopped),
+        (&["waiting", "queued", "success"], mixed(), &Outcome::Kept),
+        (&["waiting", "queued"], page(&[]), &unapproved),
+        (
+            &["waiting", "in_progress", "failure"],
+            page(&[]),
+            &unapproved,
+        ),
+        (&["waiting", "success"], page(&[]), &unapproved),
+        (&["waiting", "inactive"], page(&[]), &unapproved),
+        (&["failure"], page(&[]), &unapproved),
+    ] {
+        assert_eq!(&outcome(states, reviews), expected, "{states:?}");
+    }
+}
+
+#[test]
+fn a_step_that_puts_an_untimed_approval_in_time_cannot_be_told() {
+    let collection = gated(
+        &["waiting", "queued", "success"],
+        page(&[review("approved", 2, "production")]),
+    );
+    for step in [
+        "event: deployed\n    before: approval",
+        "event: deployed\n    after: approval",
+        "event: approval\n    after: deployed",
+        "event: approval\n    before: deployed",
+        "event: approval\n    within: 1d",
+    ] {
+        let text = format!(
+            "process: deployments\nitems:\n  kind: deployment\nsteps:\n  - name: timed\n    {step}\n"
+        );
+        let report = checked_with(&text, &collection);
+        assert_eq!(
+            report.rows[0].outcomes[0],
+            Outcome::CannotTell(
+                "the source does not say when each approval of github:example/service deployment 31 to production was given".into()
+            ),
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn an_answer_about_a_deployment_divinate_cannot_read_is_a_gap() {
+    let gap = |collection: &Collection, part: &str| {
+        let statement = collection
+            .contents
+            .derived
+            .statement("github.com/deployment/31", "deployment")
+            .unwrap();
+        statement.reading.value().unwrap()[part]["gap"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let stateless = gated_by(&[r#"{"id":1}"#.to_owned()], page(&[]));
+    assert_eq!(
+        gap(&stateless, "statuses"),
+        "github's answer holds a status divinate cannot read"
+    );
+    let unlisted = gated(&["success"], (200, r#"{"reviews":[]}"#.to_owned()));
+    assert_eq!(
+        gap(&unlisted, "reviews"),
+        "github's answer is not a list of reviews divinate can read"
+    );
+    let unnamed = gated(&["success"], (200, r#"[{"state":"approved"}]"#.to_owned()));
+    assert_eq!(
+        gap(&unnamed, "reviews"),
+        "a review names no environments divinate can read"
+    );
+    for collection in [&stateless, &unlisted, &unnamed] {
+        let report = checked_with(APPROVED, collection);
+        assert_eq!(labels(&report.rows[0]), ["cannot tell"]);
+    }
+}
+
+#[test]
+fn a_report_says_deployments_were_created_in_the_period() {
+    let collection = gated(&["success"], page(&[]));
+    let report = checked_with(APPROVED, &collection);
+    assert!(divinate::process::render(&report).contains("deployments created "));
+}
