@@ -68,5 +68,7 @@ no verdicts.
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of
   one with `event: approval`
+- on github, read the check runs and commit statuses of a pull request in a
+  repository whose object format is sha-256
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow
