@@ -68,5 +68,8 @@ no verdicts.
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of
   one with `event: approval`
+- when a process picks items with more than one of `label`, `into`, and
+  `paths`, `check` gives one number for what is left after all of them, instead
+  of repeating it as if it were the count of each
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow
