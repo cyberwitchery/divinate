@@ -33,25 +33,28 @@ pub fn render(report: &Report) -> String {
                     .map_or_else(String::new, |interval| {
                         format!(" {when} {} to {}", interval.from, interval.until)
                     });
-                let mut chosen = selected.label.as_ref().map_or_else(String::new, |label| {
+                // what is left was counted after all filters, so the number is
+                // given once for all of them.
+                let mut filters = Vec::new();
+                if let Some(label) = &selected.label {
                     let label = label
                         .iter()
                         .map(|label| format!("{label:?}"))
                         .collect::<Vec<_>>()
                         .join(" or ");
-                    format!(", {} labelled {label}", report.rows.len())
-                });
+                    filters.push(format!("labelled {label}"));
+                }
                 if let Some(into) = &selected.into {
-                    let _ = write!(chosen, ", {} into {into}", report.rows.len());
+                    filters.push(format!("into {into}"));
                 }
                 if let Some(paths) = &selected.paths {
-                    let _ = write!(
-                        chosen,
-                        ", {} touching {}",
-                        report.rows.len(),
-                        paths.join(" or ")
-                    );
+                    filters.push(format!("touching {}", paths.join(" or ")));
                 }
+                let chosen = if filters.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} {}", report.rows.len(), filters.join(" and "))
+                };
                 let _ = writeln!(
                     out,
                     "{}s{period}: {} read{chosen}",

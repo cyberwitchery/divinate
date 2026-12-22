@@ -52,6 +52,10 @@ each of those items.
 | `into` | only pull requests into this branch. give a branch name, or `default branch` for the default branch of each repository |
 | `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**` |
 
+with more than one of `label`, `into`, and `paths`, an item has to match all of
+them. the output then has one number for what is left after all of them, such
+as `63 read, 6 into default branch and touching src/auth/**`.
+
 ### writing a step
 
 a step names an event and says when it has to happen. the events are the ones

@@ -68,6 +68,9 @@ no verdicts.
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of
   one with `event: approval`
+- when a process picks items with more than one of `label`, `into`, and
+  `paths`, `check` gives one number for what is left after all of them, instead
+  of repeating it as if it were the count of each
 - a step can ask for a person with `by: another person`, which leaves out
   accounts the platform says are bots. where the platform doesn't say, the
   step is `cannot tell`

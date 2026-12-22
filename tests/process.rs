@@ -1072,6 +1072,73 @@ fn changes_are_selected_by_the_files_they_touch() {
 }
 
 #[test]
+fn a_selection_with_several_filters_counts_what_is_left_after_all_of_them() {
+    let mut responses = repository(3);
+    // both changes go into the default branch, and only change 2 touches the
+    // sign-in code and carries a label.
+    checked(
+        &mut responses,
+        8,
+        "main",
+        ("success", "2026-02-01T12:05:00Z"),
+    );
+    let listing = responses
+        .iter_mut()
+        .find(|(url, _)| url.contains("/issues?"))
+        .unwrap()
+        .1;
+    listing.1 = listing.1.replace(
+        r#""labels":[],"body":"Fixes #1""#,
+        r#""labels":[{"name":"security"}],"body":"Fixes #1""#,
+    );
+    let (collection, _) = collect(&responses);
+    let counted = |filters: &str, collection: &Collection| {
+        let report = checked_with(
+            &format!("{ALL_MERGED}{filters}steps:\n  - name: reviewed\n    event: approval\n"),
+            collection,
+        );
+        let rendered = process::render(&report);
+        let line = rendered.lines().nth(1).unwrap();
+        let (_, counts) = line.split_once("Z: ").unwrap();
+        (report.rows.len(), counts.to_owned())
+    };
+    let into = "  into: default branch\n";
+    let paths = "  paths: src/auth/**\n";
+    let label = "  label: security\n";
+    for (filters, left, counts) in [
+        (String::new(), 2, "2 read"),
+        (into.to_owned(), 2, "2 read, 2 into default branch"),
+        (paths.to_owned(), 1, "2 read, 1 touching src/auth/**"),
+        (label.to_owned(), 1, "2 read, 1 labelled \"security\""),
+        (
+            format!("{into}{paths}"),
+            1,
+            "2 read, 1 into default branch and touching src/auth/**",
+        ),
+        (
+            format!("{label}{into}{paths}"),
+            1,
+            "2 read, 1 labelled \"security\" and into default branch and touching src/auth/**",
+        ),
+    ] {
+        assert_eq!(counted(&filters, &collection), (left, counts.to_owned()));
+    }
+
+    // a change whose files could not be read stays in, and is counted.
+    responses.insert(
+        format!("{API}/pulls/8/files?per_page=100"),
+        (403, r#"{"message":"Resource not accessible"}"#.to_owned()),
+    );
+    assert_eq!(
+        counted(&format!("{into}{paths}"), &collect(&responses).0),
+        (
+            2,
+            "2 read, 2 into default branch and touching src/auth/**".to_owned()
+        )
+    );
+}
+
+#[test]
 fn a_step_can_ask_for_checks_by_name() {
     let (collection, _) = collect(&repository(3));
     let step = |names: &str| {
