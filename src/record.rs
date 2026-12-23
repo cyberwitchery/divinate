@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::facts;
 use crate::model::{Derived, Reading, Statement};
 use crate::pack::source::Stamp;
-use crate::transcript::Transcript;
+use crate::transcript::{self, Transcript};
 use crate::{content_id, read_json, write_json};
 
 /// the version of the rules that turn transcripts into statements.
@@ -159,11 +159,13 @@ pub fn store(state: &Path, collection: &Collection, transcripts: &[Transcript]) 
     )
 }
 
-/// load every collection in a state directory, oldest first.
+/// load every collection in a state directory, oldest first. each one must
+/// match its id, so an edited collection is never read.
 ///
 /// # Errors
 ///
-/// returns an error when the directory or one of its files cannot be read.
+/// returns an error when the directory or one of its files cannot be read, or
+/// when a collection does not match its id.
 pub fn load(state: &Path) -> Result<Vec<Collection>> {
     let directory = state.join("collections");
     let listing = fs::read_dir(&directory).map_err(|source| Error::Io {
@@ -182,7 +184,15 @@ pub fn load(state: &Path) -> Result<Vec<Collection>> {
             .extension()
             .is_some_and(|extension| extension == "json")
         {
-            collections.push(read_json::<Collection>(&path)?);
+            let collection = read_json::<Collection>(&path)?;
+            let expected = content_id("col", &collection.contents)?;
+            if expected != collection.id {
+                return Err(Error::Verification(format!(
+                    "collection {} does not match its contents ({expected})",
+                    collection.id
+                )));
+            }
+            collections.push(collection);
         }
     }
     collections.sort_by(|left, right| {
@@ -191,13 +201,22 @@ pub fn load(state: &Path) -> Result<Vec<Collection>> {
     Ok(collections)
 }
 
-/// load one transcript by id.
+/// load one transcript by id. it must match that id, and each body its digest.
 ///
 /// # Errors
 ///
-/// returns an error when the transcript is missing or unreadable.
+/// returns an error when the transcript is missing or unreadable, or when it
+/// does not match.
 pub fn load_transcript(state: &Path, id: &str) -> Result<Transcript> {
-    read_json(&transcript_path(state, id))
+    let stored = read_json::<Transcript>(&transcript_path(state, id))?;
+    if stored.id != id {
+        return Err(Error::Verification(format!(
+            "transcript file {id} holds transcript {}",
+            stored.id
+        )));
+    }
+    transcript::verify(&stored)?;
+    Ok(stored)
 }
 
 fn transcript_path(state: &Path, id: &str) -> PathBuf {

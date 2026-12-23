@@ -3288,6 +3288,54 @@ fn the_commands_read_a_stored_record() {
     );
 }
 
+#[test]
+fn no_command_reads_an_edited_collection() {
+    let (collection, transcripts) = collect(&repository(3));
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("evidence");
+    record::store(&state, &collection, &transcripts).unwrap();
+    let file = directory.path().join("security-tickets.yaml");
+    fs::write(&file, DEFINITION).unwrap();
+    let file = file.to_str().unwrap();
+    let (ok, checked) = divinate(&state, &["check", file]);
+    assert!(ok && checked.contains("1 broken"), "{checked}");
+
+    // the scope it is about is changed, and its id is left as it was.
+    let path = state.join(format!("collections/{}.json", collection.id));
+    let mut edited: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    edited["contents"]["scope"] = "github:example/other".into();
+    fs::write(&path, edited.to_string()).unwrap();
+
+    // an intact collection of another scope next to it changes nothing.
+    let intact = record::seal(
+        "github:example/intact",
+        "2026-03-28T00:00:00Z".into(),
+        "2026-03-28T00:01:00Z".into(),
+        &transcripts,
+    )
+    .unwrap();
+    record::store(&state, &intact, &transcripts).unwrap();
+    let why = format!("collection {} does not match its contents", collection.id);
+    for arguments in [
+        &["show"][..],
+        &["show", &intact.id],
+        &["ledger"],
+        &["ledger", "--scope", "github:example/intact"],
+        &["check", file],
+        &["check", file, "--all"],
+        &["check", file, "--json"],
+        &["check", file, "--collection", &intact.id],
+        &["verify"],
+    ] {
+        let (ok, printed) = divinate(&state, arguments);
+        assert!(!ok && printed.contains(&why), "{arguments:?} {printed}");
+    }
+
+    record::store(&state, &collection, &transcripts).unwrap();
+    assert!(divinate(&state, &["check", file, "--collection", &intact.id]).0);
+}
+
 /// the example pack is a python script. where there is no python, there is
 /// nothing to run.
 #[cfg(unix)]

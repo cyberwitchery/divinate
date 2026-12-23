@@ -278,3 +278,26 @@ fn an_edited_record_does_not_verify() {
         edit("collections", "\"protected\": false", "\"protected\": true").contains("collection")
     );
 }
+
+#[test]
+fn a_transcript_is_only_loaded_as_what_it_is() {
+    let state = tempfile::tempdir().unwrap();
+    let (collection, transcripts) = collect(&organisation(), "2026-03-02T09:00:00Z");
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    let [first, second] = &transcripts[..2] else {
+        panic!("two transcripts are needed")
+    };
+    let path = |id: &str| state.path().join(format!("transcripts/{id}.json"));
+    let load = |id: &str| record::load_transcript(state.path(), id);
+    assert_eq!(&load(&first.id).unwrap(), first);
+
+    // another one under its name, and its own with another body.
+    fs::copy(path(&second.id), path(&first.id)).unwrap();
+    let swapped = load(&first.id).unwrap_err().to_string();
+    assert!(swapped.contains(&format!("holds transcript {}", second.id)));
+    let mut edited = first.clone();
+    edited.contents.exchanges[0].response.body.push(' ');
+    fs::write(path(&first.id), serde_json::to_string(&edited).unwrap()).unwrap();
+    let changed = load(&first.id).unwrap_err().to_string();
+    assert!(changed.contains("does not match its contents"), "{changed}");
+}

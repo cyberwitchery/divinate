@@ -28,6 +28,8 @@ no verdicts.
 - `verify` to check the record offline: digests, and every statement derived
   again from the transcripts. a pack is asked again only when its configuration
   is given with `--config`
+- `check`, `show`, and `ledger` refuse a record with a collection that doesn't
+  match its digest, as `verify` does
 - `check` to read a collection against a process definition: steps on work
   items, rules on branches, summaries across collections and scopes, and json
   output
