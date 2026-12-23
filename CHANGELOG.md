@@ -71,6 +71,9 @@ no verdicts.
   branch, with who completed it and when, for `without: bypass`. azure devops
   lists pushes without saying whether one was a bypass, so for a branch updated
   without a pull request the rule is `cannot tell` when none is found
+- on azure devops, count a push to a branch as a merge only when it completed a
+  pull request into it. a push to the merge commit of any completed pull request
+  was counted as one, so `without: push` could be kept after a direct push
 - on github, read each deployment created in the period with its statuses,
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of

@@ -76,7 +76,7 @@ fn revision(rev: u64, state: &str, comments: u64, changed: &str, by: u64) -> Str
 fn project(approver: u64) -> Responses {
     let ok = |body: String| (200, body);
     let pull = format!(
-        r#"{{"repository":{{"id":"{REPOSITORY_ID}","name":"service","project":{{"id":"{PROJECT_ID}","name":"platform"}}}},"pullRequestId":12,"codeReviewId":12,"status":"completed","createdBy":{},"creationDate":"2026-03-02T09:00:00.9643061Z","closedDate":"2026-03-19T12:00:00.1682215Z","title":"c","sourceRefName":"refs/heads/fix","targetRefName":"refs/heads/main","lastMergeCommit":{{"commitId":"af56d96fdbd7c26e9fc94336b6f50dcc6ceff484"}}}}"#,
+        r#"{{"repository":{{"id":"{REPOSITORY_ID}","name":"service","project":{{"id":"{PROJECT_ID}","name":"platform"}}}},"pullRequestId":12,"codeReviewId":12,"status":"completed","createdBy":{},"creationDate":"2026-03-02T09:00:00.9643061Z","closedDate":"2026-03-19T12:00:00.1682215Z","title":"c","sourceRefName":"refs/heads/fix","targetRefName":"refs/heads/main","lastMergeTargetCommit":{{"commitId":"2adc745e20d7a07fb7f177853d3e78a95b007aef"}},"lastMergeCommit":{{"commitId":"af56d96fdbd7c26e9fc94336b6f50dcc6ceff484"}}}}"#,
         user(2)
     );
     let threads = format!(
@@ -519,6 +519,21 @@ fn say(responses: &mut Responses, bypassed: &str) {
     });
 }
 
+/// add another change of status to pull request 12, a second after its completion.
+fn say_again(responses: &mut Responses, status: &str, bypassed: &str) {
+    edit(responses, THREADS, |threads| {
+        let mut thread = threads["value"][1].clone();
+        thread["publishedDate"] = "2026-03-19T12:00:01Z".into();
+        thread["properties"]["CodeReviewStatus"]["$value"] = status.into();
+        thread["properties"]["BypassPolicy"]["$value"] = bypassed.into();
+        threads["value"].as_array_mut().unwrap().push(thread);
+    });
+}
+
+fn drop_first(listing: &mut Value) {
+    listing["value"].as_array_mut().unwrap().remove(0);
+}
+
 fn drop_second(listing: &mut Value) {
     listing["value"].as_array_mut().unwrap().remove(1);
 }
@@ -528,11 +543,20 @@ fn without_property(threads: &mut Value) {
     properties.remove("BypassPolicy").unwrap();
 }
 
+/// the outcomes for main, when its one update is the completion of pull request 12.
+fn on_main(rules: &str, change: Change) -> Vec<Outcome> {
+    let mut responses = project(3);
+    edit(&mut responses, PUSHES, drop_second);
+    change(&mut responses);
+    let report = process::check(&load(rules), &collect(&responses).0, &[]).unwrap();
+    report.branches[0].outcomes.clone()
+}
+
 #[test]
 fn no_bypass_is_told_only_when_every_update_is_known_not_to_be_one() {
     let cannot_tell = |reason: &str| Outcome::CannotTell(reason.to_owned());
     let bypass = "1 of them, the first a bypass at 2026-03-19T12:00:00.657Z";
-    let cases: [(&str, Change, Outcome); 11] = [
+    let cases: [(&str, Change, Outcome); 15] = [
         ("false", |_| {}, Outcome::Kept),
         (
             "true",
@@ -547,6 +571,32 @@ fn no_bypass_is_told_only_when_every_update_is_known_not_to_be_one() {
                     listing["value"][0]["closedDate"] = NOW.into();
                 });
             },
+            Outcome::Kept,
+        ),
+        (
+            "true, then false",
+            |found| {
+                say(found, "True");
+                say_again(found, "Completed", "False");
+            },
+            Outcome::Broken(bypass.into()),
+        ),
+        (
+            "false, then true",
+            |found| say_again(found, "Completed", "True"),
+            Outcome::Broken(bypass.replace("00.657", "01.000")),
+        ),
+        (
+            "false, another value, then false",
+            |found| {
+                say_again(found, "Completed", "");
+                say_again(found, "Completed", "False");
+            },
+            cannot_tell(UNKNOWN),
+        ),
+        (
+            "false, and abandoned once",
+            |found| say_again(found, "Abandoned", ""),
             Outcome::Kept,
         ),
         (
@@ -602,12 +652,73 @@ fn no_bypass_is_told_only_when_every_update_is_known_not_to_be_one() {
         ),
     ];
     for (case, change, expected) in cases {
-        // the one update of main left is the completion of pull request 12.
-        let mut responses = project(3);
-        edit(&mut responses, PUSHES, drop_second);
-        change(&mut responses);
-        let report = process::check(&load(NO_BYPASS), &collect(&responses).0, &[]).unwrap();
-        assert_eq!(report.branches[0].outcomes, [expected], "{case}");
+        assert_eq!(on_main(NO_BYPASS, change), [expected], "{case}");
+    }
+}
+
+#[test]
+fn only_the_push_that_completed_a_pull_request_is_its_merge() {
+    let at = "2026-03-19T12:00:00.100Z";
+    let cases: [(&str, Change, &str, &str); 4] = [
+        (
+            "the merge of a pull request into another branch",
+            |found| {
+                into_release(found, 13, refused());
+                edit(found, COMPLETED, drop_first);
+            },
+            "1",
+            at,
+        ),
+        (
+            "the merge of a bypass in another repository",
+            |found| {
+                say(found, "True");
+                edit(found, COMPLETED, |listing| {
+                    listing["value"][0]["repository"]["id"] = PROJECT_ID.into();
+                });
+            },
+            "1",
+            at,
+        ),
+        (
+            "the merge of a pull request completed without a push",
+            |found| {
+                edit(found, COMPLETED, |listing| {
+                    let pull = &mut listing["value"][0];
+                    pull["lastMergeTargetCommit"] = pull["lastMergeCommit"].clone();
+                });
+            },
+            "1",
+            at,
+        ),
+        (
+            "a merge taken back, then pushed again",
+            |found| {
+                edit(found, PUSHES, |listing| {
+                    let pushes = listing["value"].as_array_mut().unwrap();
+                    for (id, date) in [(40, "2026-03-20T09:00:00Z"), (41, "2026-03-21T09:00:00Z")] {
+                        let mut push = pushes[0].clone();
+                        push["pushId"] = id.into();
+                        push["date"] = date.into();
+                        let update = &mut push["refUpdates"][0];
+                        let old = update["oldObjectId"].take();
+                        update["oldObjectId"] = update["newObjectId"].take();
+                        update["newObjectId"] = old;
+                        pushes.insert(0, push);
+                    }
+                });
+            },
+            "2",
+            "2026-03-20T09:00:00.000Z",
+        ),
+    ];
+    let rules = format!("{NO_BYPASS}  - name: s\n    without: push\n");
+    for (case, change, direct, first) in cases {
+        let expected = [
+            Outcome::CannotTell(DIRECT.replacen('1', direct, 1)),
+            Outcome::Broken(format!("{direct} of them, the first a push at {first}")),
+        ];
+        assert_eq!(on_main(&rules, change), expected, "{case}");
     }
 }
 
@@ -639,6 +750,10 @@ fn into_release(responses: &mut Responses, number: u64, threads: (u16, String)) 
 fn a_bypass_belongs_to_the_branch_its_pull_request_went_into() {
     let mut responses = project(3);
     say(&mut responses, "True");
+    // someone other than its author completed it.
+    edit(&mut responses, THREADS, |threads| {
+        threads["value"][1]["identities"]["1"] = serde_json::from_str(&user(4)).unwrap();
+    });
     let threads = responses[&format!("{BASE}/{THREADS}")].clone();
     say(&mut responses, "False");
     into_release(&mut responses, 13, threads);
@@ -651,6 +766,7 @@ fn a_bypass_belongs_to_the_branch_its_pull_request_went_into() {
         .filter(|entity| entity.kind == event::BYPASS)
         .collect::<Vec<_>>();
     assert_eq!(bypasses.len(), 1);
+    assert!(bypasses[0].uid.ends_with("/pull/13/bypass"));
     let release = "azure:example/platform/service@release";
     assert_eq!(
         (
@@ -673,7 +789,7 @@ fn a_bypass_belongs_to_the_branch_its_pull_request_went_into() {
         .iter()
         .find(|link| link.from == bypasses[0].uid)
         .unwrap();
-    assert_eq!(derived.name(&by.to), "azure:user2@example.org");
+    assert_eq!(derived.name(&by.to), "azure:user4@example.org");
     assert_eq!(
         cited(&by.transcripts),
         [("azure/pull-request-threads/v1", Some("13"))]

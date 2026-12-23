@@ -60,6 +60,12 @@ fn target_branch(pull: &Value) -> Option<String> {
     )
 }
 
+/// the id of the branch a pull request goes into.
+fn into(pull: &Value) -> Option<String> {
+    let (name, id) = target_branch(pull).zip(pull["repository"]["id"].as_str())?;
+    Some(HOST.uid(kind::BRANCH, &format!("{id}/{name}")))
+}
+
 /// the work items a revision listing says were opened in its period.
 pub(super) struct Tickets {
     pub ids: Vec<u64>,
@@ -281,8 +287,8 @@ fn work_items(
 }
 
 /// derive every update and every bypass of each branch during the period. azure
-/// devops does not say whether a push completed a pull request, so a push
-/// counts as a merge when it ends on the merge commit of a completed one.
+/// devops does not say which push completed a pull request. it is the first one
+/// from the commit that was merged onto to the merge commit.
 pub(super) fn updates(
     branches: &[Entity],
     transcripts: &[Transcript],
@@ -312,25 +318,29 @@ pub(super) fn updates(
         let happened = if let Some(reason) = unread {
             Err(reason)
         } else {
-            let merges = completed
+            let mut merges = completed
                 .map(values)
                 .unwrap_or_default()
                 .iter()
+                .filter(|pull| into(pull).as_ref() == Some(&branch.uid))
                 .filter_map(|pull| {
-                    pull["lastMergeCommit"]["commitId"]
-                        .as_str()
-                        .map(str::to_owned)
+                    let commit = |name: &str| pull[name]["commitId"].as_str().map(str::to_owned);
+                    commit("lastMergeTargetCommit").zip(commit("lastMergeCommit"))
                 })
                 .collect::<BTreeSet<_>>();
             let reference = format!("refs/heads/{name}");
-            Ok(values(pushes)
+            let mut listed = values(pushes);
+            listed.sort_by_key(|push| push["pushId"].as_u64());
+            Ok(listed
                 .iter()
                 .filter_map(|push| {
                     let update = push["refUpdates"]
                         .as_array()?
                         .iter()
                         .find(|update| update["name"] == reference.as_str())?;
-                    let kind = if merges.contains(update["newObjectId"].as_str()?) {
+                    let commit = |name: &str| update[name].as_str().map(str::to_owned);
+                    let moved = commit("oldObjectId").zip(commit("newObjectId"));
+                    let kind = if moved.is_some_and(|moved| merges.remove(&moved)) {
                         event::MERGE
                     } else {
                         event::PUSH
@@ -370,9 +380,7 @@ fn bypasses(
     let mut found = Vec::new();
     let mut unknown = 0;
     for pull in pulls {
-        let into = target_branch(pull).zip(pull["repository"]["id"].as_str());
-        let into = into.map(|(name, id)| HOST.uid(kind::BRANCH, &format!("{id}/{name}")));
-        if into.as_ref() != Some(&branch.uid) {
+        if into(pull).as_ref() != Some(&branch.uid) {
             continue;
         }
         let number = pull["pullRequestId"].to_string();
@@ -420,12 +428,19 @@ fn bypasses(
 }
 
 /// the thread of a pull request's completion, when its threads were read to the end.
+/// of several, one that says it was a bypass goes first, and one that says it was not last.
 fn completion(threads: &Transcript) -> Option<Value> {
     if threads.contents.termination.gap().is_some() {
         return None;
     }
-    let completed = |thread: &Value| property(thread, "CodeReviewStatus") == "Completed";
-    values(threads).into_iter().rfind(completed)
+    values(threads)
+        .into_iter()
+        .filter(|thread| property(thread, "CodeReviewStatus") == "Completed")
+        .min_by_key(|thread| match property(thread, "BypassPolicy").as_str() {
+            Some("True") => 0,
+            Some("False") => 2,
+            _ => 1,
+        })
 }
 
 /// one of the properties azure devops gives a thread it wrote itself.
