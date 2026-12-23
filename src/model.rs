@@ -127,7 +127,8 @@ pub mod aspect {
     pub const RELEASE: &str = "release";
     /// what the attestations of each file attached to a release say.
     pub const ATTESTATIONS: &str = "attestations";
-    /// the commit a release was made from, and which branches read hold it.
+    /// the commit a release was made from or a deployment deployed, and which
+    /// branches read hold it.
     pub const COMMIT: &str = "commit";
     /// the run that built each file attached to a release, and how it ended.
     pub const BUILD: &str = "build";

@@ -75,9 +75,10 @@ pub(crate) struct Release {
     pub assets: Vec<Value>,
 }
 
-/// the commit a release was made from, as its source told it.
+/// the commit a release was made from or a deployment deployed, as its source
+/// told it.
 pub(crate) struct Commit<'a> {
-    /// its tag, its commit, and whether each branch read holds the commit;
+    /// the tag of a release, the commit, and whether each branch read holds it;
     /// or why the commit is not known.
     pub commit: std::result::Result<Value, String>,
     /// the readings that said so.
@@ -569,15 +570,16 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// record the commit a release was made from and, for each branch read,
-    /// whether its history holds that commit, or why the commit is not known.
-    pub fn commit(&mut self, release: &str, commit: Commit) -> Result<()> {
+    /// record the commit a release was made from or a deployment deployed and,
+    /// for each branch read, whether its history holds that commit, or why the
+    /// commit is not known.
+    pub fn commit(&mut self, kind: &str, id: &str, commit: Commit) -> Result<()> {
         let reading = match commit.commit {
             Ok(value) => Reading::recorded(value)?,
             Err(reason) => Reading::gap(reason),
         };
         let mut statement = build::state(
-            &self.host.uid(kind::RELEASE, release),
+            &self.host.uid(kind, id),
             aspect::COMMIT,
             reading,
             &commit.from,

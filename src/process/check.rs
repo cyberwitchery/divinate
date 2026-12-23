@@ -919,7 +919,11 @@ impl<'a> Index<'a> {
     /// protected branch, of the branches the collection read.
     fn made_from(&self, commit: Commit, target: &Entity) -> Outcome {
         let Commit::OnProtectedBranch = commit;
-        if target.kind != kind::RELEASE {
+        if target.kind == kind::DEPLOYMENT {
+            if let Some(outcome) = self.held_back(target) {
+                return outcome;
+            }
+        } else if target.kind != kind::RELEASE {
             return Outcome::NotApplicable(format!("a {} is not made from a commit", target.kind));
         }
         let Some(statement) = self.derived.statement(&target.uid, aspect::COMMIT) else {

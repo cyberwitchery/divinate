@@ -4179,3 +4179,95 @@ fn what_has_no_history_still_counts_as_it_was_read() {
         ["cannot tell", "kept"]
     );
 }
+
+#[test]
+fn the_commit_of_each_deployment_is_read_with_the_branches_that_hold_it() {
+    // of the branches read, release is protected and main is not.
+    let mut responses = released();
+    let (on_release, on_main) = ("a".repeat(40), RELEASED.to_owned());
+    let (elsewhere, only_deployed) = ("c".repeat(40), "d".repeat(40));
+    let made = [
+        (11, &on_release),
+        (12, &on_main),
+        (13, &elsewhere),
+        (14, &only_deployed),
+        (15, &"../../user".to_owned()),
+        (16, &on_main),
+    ];
+    let listing = made.map(|(id, sha)| {
+        deployment(id, "production", "2026-03-10T10:00:00Z").replace(RELEASED, sha)
+    });
+    responses.insert(
+        format!("{API}/deployments?per_page=100"),
+        page(listing.as_slice()),
+    );
+    for (id, _) in made {
+        let ended = if id == 16 { "failure" } else { "success" };
+        let first = if id == 16 { "waiting" } else { "queued" };
+        let (url, answer) = statuses(
+            id,
+            &[
+                status(2, ended, "2026-03-10T10:05:00Z", ""),
+                status(1, first, "2026-03-10T10:01:00Z", ""),
+            ],
+        );
+        responses.insert(url, answer);
+    }
+    for (branch, answer) in [("main", "diverged"), ("release", "identical")] {
+        responses.insert(
+            format!("{API}/compare/{branch}...{only_deployed}?per_page=100"),
+            (200, format!(r#"{{"status":"{answer}"}}"#)),
+        );
+    }
+    let (collection, transcripts) = collect(&responses);
+    let text = "process: p\nitems:\n  kind: deployment\nsteps:\n  - name: s\n    commit: on a protected branch\n";
+    let found = checked_with(text, &collection)
+        .rows
+        .into_iter()
+        .map(|mut row| {
+            let id = row.item.split(' ').nth(2).unwrap().parse().unwrap();
+            (id, row.outcomes.remove(0))
+        })
+        .collect::<BTreeMap<u64, _>>();
+    assert_eq!(
+        found,
+        BTreeMap::from([
+            (11, Outcome::Kept),
+            (
+                12,
+                Outcome::Broken(format!(
+                    "no branch read that holds commit {RELEASED} is protected"
+                ))
+            ),
+            (
+                13,
+                Outcome::CannotTell(format!(
+                    "no branch read holds commit {elsewhere}, and it may be on a branch the collection did not read"
+                ))
+            ),
+            (14, Outcome::Kept),
+            (
+                15,
+                Outcome::CannotTell(
+                    "its commit could not be read (github's answer names no commit it deployed)"
+                        .into()
+                )
+            ),
+            (
+                16,
+                Outcome::NotApplicable(
+                    "it never ran: its status went from waiting to failure".into()
+                )
+            ),
+        ])
+    );
+    // a commit a release was made from isn't compared again.
+    let compared = transcripts
+        .iter()
+        .filter(|transcript| transcript.contents.resource == "github/comparison/v1")
+        .count();
+    assert_eq!(compared, 8 + 2);
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}

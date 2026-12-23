@@ -220,8 +220,9 @@ pub struct Step {
     /// files whose names match count.
     pub build: Option<Build>,
     #[serde(default)]
-    /// instead of an event: the commit the release was made from is in the
-    /// history of a branch, as of the collection, such as `on a protected branch`.
+    /// instead of an event: the commit the release was made from or the
+    /// deployment deployed is in the history of a branch, as of the
+    /// collection, such as `on a protected branch`.
     pub commit: Option<Commit>,
     #[serde(default)]
     /// one such event for each of these names, such as the name of a check.
@@ -562,7 +563,8 @@ impl TryFrom<String> for Build {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "String")]
-/// where the commit a release was made from must be, named in words.
+/// where the commit a release was made from or a deployment deployed must be,
+/// named in words.
 pub enum Commit {
     /// in the history of a branch that classic protection or a ruleset governs.
     OnProtectedBranch,

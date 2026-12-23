@@ -7,12 +7,12 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::capture::{DEPLOYMENTS, DEPLOYMENT_STATUSES, RUN_APPROVALS};
-use super::releases::{login, number, repository_name};
+use super::releases::{holding, login, number, object_id, repository_name};
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, event, kind, Entity};
 use crate::source::build::{all, find, items, Span};
-use crate::source::work::{Deployment, Happened, Work};
+use crate::source::work::{Commit, Deployment, Happened, Work};
 use crate::transcript::Transcript;
 
 /// the deployments of a listing created in its period, oldest first.
@@ -36,6 +36,18 @@ pub(super) fn created(listing: &Transcript) -> Vec<u64> {
     in_period(listing)
         .iter()
         .filter_map(|deployment| deployment["id"].as_u64())
+        .collect()
+}
+
+/// the commits deployed in the period, each once.
+pub(super) fn commits(transcripts: &[Transcript]) -> BTreeSet<String> {
+    find(transcripts, DEPLOYMENTS)
+        .map(in_period)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|deployment| deployment["sha"].as_str())
+        .filter(|sha| object_id(sha))
+        .map(str::to_owned)
         .collect()
 }
 
@@ -162,10 +174,11 @@ fn reviews<'a>(
 }
 
 /// derive the deployments of one repository created in the period: what
-/// each one is, its statuses, the run that made it, and that run's reviews
-/// for its environment.
+/// each one is, its statuses, the run that made it, that run's reviews for its
+/// environment, and whether each branch read holds the commit it deployed.
 pub(super) fn derive(
     repository: &Entity,
+    branches: &[Entity],
     transcripts: &[Transcript],
     work: &mut Work,
 ) -> Result<()> {
@@ -246,6 +259,15 @@ pub(super) fn derive(
                 .collect()),
             Err(reason) => Err(reason.clone()),
         };
+        let mut from = vec![listing];
+        let commit = match deployment["sha"].as_str() {
+            Some(sha) if object_id(sha) => {
+                let held = holding(sha, repository, branches, transcripts, &mut from);
+                Ok(json!({ "commit": sha, "branches": held }))
+            }
+            _ => Err("github's answer names no commit it deployed".into()),
+        };
+        work.commit(kind::DEPLOYMENT, &id, Commit { commit, from })?;
         work.deployment(Deployment {
             name: format!("{} deployment {id} to {environment}", repository.name),
             id,

@@ -79,8 +79,9 @@ how each ended.
 a github deployment has its environment, the commit and ref it deployed, its
 task, when and by whom it was created, each of its statuses oldest first, the
 workflow run its statuses name, and that run’s reviews for its environment:
-approved, rejected, or pending, by whom, and with what comment. a part that
-couldn’t be read is a gap with the reason.
+approved, rejected, or pending, by whom, and with what comment. it also has, for
+each branch the collection read, whether that branch held the deployed commit
+when it was read. a part that couldn’t be read is a gap with the reason.
 
 the record also holds everything that happened to each of them:
 

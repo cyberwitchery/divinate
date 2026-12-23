@@ -86,7 +86,7 @@ without `event`:
 | `label` | the item has a label matching one of these patterns |
 | `asset` | the release has an attached file whose name matches one of these patterns |
 | `attestation` | the release has an attached file with an attestation of this kind. with `asset`, only the files that match count |
-| `commit` | the commit the release was made from is where these words say |
+| `commit` | the commit the release was made from, or the deployment deployed, is where these words say |
 | `build` | the runs that built the release’s attached files ended as these words say. with `asset`, only the files that match count |
 
 a few of these are easier to understand in an example. this one is about pull
@@ -279,7 +279,7 @@ steps:
 
 | commit | github | gitlab | azure devops |
 |---|---|---|---|
-| `on a protected branch` | the commit the release’s tag points to is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | not read | not read |
+| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | not read | not read |
 
 the branches read are the default branch and the branches the changes of the
 period go into. the step is kept when one of them is protected and holds the
@@ -380,6 +380,23 @@ of them that ran. an approval can also come from an app, such as a custom
 protection rule, and `by: someone else` counts it. `by: another person` leaves
 out an app that github says is a bot, and `by: [alice, bob]` accepts only the
 accounts it names.
+
+the commit of a deployment can be asked for as for a [release](#releases):
+
+```yaml
+process: production commits
+items:
+  kind: deployment
+  label: production
+steps:
+  - name: from a protected branch
+    commit: on a protected branch
+```
+
+a deployment that never ran is `n/a` here too. one of a commit that no branch
+read holds, such as a preview of a pull request or a commit that was never
+merged, is `cannot tell`, since the commit may be on a branch the collection
+didn’t read.
 
 github doesn’t say when a review was given. so a step that puts an approval
 in time, with `within`, `before`, or `after`, is `cannot tell` for a

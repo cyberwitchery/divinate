@@ -155,13 +155,16 @@ divinate asks `gh auth token` for a token and falls back to `GITHUB_TOKEN`.
   keeps those for the deployment’s environment. a link of any other shape
   isn’t read. github drops the earlier statuses of a deployment a later one
   superseded and lists only `inactive`, so whether it succeeded isn’t known.
-  github doesn’t say when a review was given.
+  github doesn’t say when a review was given. each branch whose settings
+  divinate read is compared with the commit of each deployment, as for a
+  release, after everything else was read.
 - **how long it takes.** expect about five requests per pull request in the
   period, one per file attached to a release in it, and for each release one
   for its tag, one per annotated tag, one per branch read, and one per
   distinct run its files’ provenance names, usually one. deployments take one
   request per hundred the repository ever made, however short the period, one
-  per deployment in the period, and one per distinct run their statuses name.
+  per deployment in the period, one per distinct run their statuses name, and
+  for each distinct commit deployed one per branch read.
   on a repository that deploys often, this can be hundreds of requests.
 
 ## gitlab

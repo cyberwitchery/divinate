@@ -93,5 +93,8 @@ no verdicts.
   `broken`, not `pending`
 - `check` prints what the record notes about the lists its items come from,
   such as a scanner that isn't set up
+- on github, compare the branches read with the commit of each deployment of
+  the period, and let a step ask for it with `commit: on a protected branch`,
+  as for a release
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow
