@@ -612,44 +612,46 @@ impl<'a> Work<'a> {
         note: Option<String>,
         listing: &Transcript,
     ) -> Result<()> {
-        self.on_branch(branch, aspect::UPDATES, happened, note, listing)
+        let happened = happened.map(|found| found.into_iter().map(|one| (one, listing)).collect());
+        self.on_branch(branch, aspect::UPDATES, happened, note, &[listing])
     }
 
     /// record every time someone went around the rules of one branch during
-    /// the period, or why that could not be read.
+    /// the period, or why that could not be read. each comes with the reading
+    /// that names who did it. `from` is every reading, the listing first.
     pub fn bypasses(
         &mut self,
         branch: &Entity,
-        happened: std::result::Result<Vec<Happened>, String>,
+        happened: std::result::Result<Vec<(Happened, &Transcript)>, String>,
         note: Option<String>,
-        listing: &Transcript,
+        from: &[&Transcript],
     ) -> Result<()> {
-        self.on_branch(branch, aspect::BYPASSES, happened, note, listing)
+        self.on_branch(branch, aspect::BYPASSES, happened, note, from)
     }
 
     fn on_branch(
         &mut self,
         branch: &Entity,
         aspect: &str,
-        happened: std::result::Result<Vec<Happened>, String>,
+        happened: std::result::Result<Vec<(Happened, &Transcript)>, String>,
         note: Option<String>,
-        listing: &Transcript,
+        from: &[&Transcript],
     ) -> Result<()> {
         let reading = match happened {
             Err(reason) => Reading::gap(reason),
             Ok(happened) => {
                 let mut events = Vec::new();
-                for happened in happened {
-                    events.push(self.event(&branch.uid, happened, listing));
+                for (happened, read) in happened {
+                    events.push(self.event(&branch.uid, happened, read));
                 }
                 events.sort();
                 Reading::recorded(json!({ "members": events }))?
             }
         };
-        let mut statement = build::state(&branch.uid, aspect, reading, &[listing]);
+        let mut statement = build::state(&branch.uid, aspect, reading, from);
         statement.population = Some(Population {
             of: kind::EVENT.into(),
-            interval: build::interval(listing),
+            interval: from.first().and_then(|listing| build::interval(listing)),
         });
         statement.note = note;
         self.derived.statements.push(statement);

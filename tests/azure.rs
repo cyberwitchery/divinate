@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use divinate::facts::summary;
-use divinate::model::{aspect, relation};
+use divinate::model::{aspect, event, relation};
 use divinate::process::{self, Outcome};
 use divinate::record::{self, Collection};
 use divinate::transcript::Transcript;
 use divinate::verify;
+use serde_json::Value;
 
 mod common;
 
@@ -28,6 +29,11 @@ const REVISIONS: &str = "wit/reporting/workitemrevisions?fields=System.Id%2CSyst
 
 const EVALUATIONS: &str = "policy/evaluations?artifactId=vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2Fcbb18261-c48f-4abb-8651-8cdcb5474649%2F12&includeNotApplicable=true&%24top=100&%24skip=0&api-version=7.1-preview.1";
 const PUSHES: &str = "git/repositories/2459d599-fdb2-4d28-9810-daeec061cf90/pushes?searchCriteria.refName=refs%2Fheads%2Fmain&searchCriteria.fromDate=2026-01-01T00%3A00%3A00Z&searchCriteria.toDate=2026-03-27T00%3A00%3A00Z&searchCriteria.includeRefUpdates=true&%24top=100&%24skip=0&api-version=7.1";
+
+const COMPLETED: &str = "git/pullrequests?searchCriteria.status=completed&searchCriteria.minTime=2026-01-01T00%3A00%3A00Z&searchCriteria.maxTime=2026-03-27T00%3A00%3A00Z&searchCriteria.queryTimeRangeType=closed&%24top=100&%24skip=0&api-version=7.1";
+const THREADS: &str =
+    "git/repositories/2459d599-fdb2-4d28-9810-daeec061cf90/pullRequests/12/threads?api-version=7.1";
+const POLICIES: &str = "git/policy/configurations?repositoryId=2459d599-fdb2-4d28-9810-daeec061cf90&refName=refs%2Fheads%2Fmain&%24top=100&api-version=7.1";
 
 const DEFINITION: &str = r"
 process: security tickets
@@ -70,7 +76,7 @@ fn revision(rev: u64, state: &str, comments: u64, changed: &str, by: u64) -> Str
 fn project(approver: u64) -> Responses {
     let ok = |body: String| (200, body);
     let pull = format!(
-        r#"{{"repository":{{"id":"{REPOSITORY_ID}","name":"service","project":{{"id":"{PROJECT_ID}","name":"platform"}}}},"pullRequestId":12,"codeReviewId":12,"status":"completed","createdBy":{},"creationDate":"2026-03-02T09:00:00.9643061Z","closedDate":"2026-03-19T12:00:00.1682215Z","title":"c","sourceRefName":"refs/heads/fix","targetRefName":"refs/heads/main","lastMergeCommit":{{"commitId":"af56d96fdbd7c26e9fc94336b6f50dcc6ceff484"}}}}"#,
+        r#"{{"repository":{{"id":"{REPOSITORY_ID}","name":"service","project":{{"id":"{PROJECT_ID}","name":"platform"}}}},"pullRequestId":12,"codeReviewId":12,"status":"completed","createdBy":{},"creationDate":"2026-03-02T09:00:00.9643061Z","closedDate":"2026-03-19T12:00:00.1682215Z","title":"c","sourceRefName":"refs/heads/fix","targetRefName":"refs/heads/main","lastMergeTargetCommit":{{"commitId":"2adc745e20d7a07fb7f177853d3e78a95b007aef"}},"lastMergeCommit":{{"commitId":"af56d96fdbd7c26e9fc94336b6f50dcc6ceff484"}}}}"#,
         user(2)
     );
     let threads = format!(
@@ -159,7 +165,13 @@ fn collect(responses: &Responses) -> (Collection, Vec<Transcript>) {
         "azure:example/platform",
         "2026-01-01T00:00:00Z",
         NOW,
-        |url| common::answer(responses.get(url), url),
+        |url| {
+            let (status, mut headers, body) = common::answer(responses.get(url), url);
+            if responses.contains_key(&format!("{url}&continuationToken=2")) {
+                headers.insert("x-ms-continuationtoken".into(), "2".into());
+            }
+            (status, headers, body)
+        },
     )
 }
 
@@ -478,4 +490,375 @@ fn a_branch_is_checked_for_its_settings_on_azure_devops() {
         main(&responses)[0],
         Outcome::Broken("no review is required".into())
     );
+}
+
+const NO_BYPASS: &str = "process: p\nbranches:\n  - name: r\n    without: bypass\n";
+const DIRECT: &str = "1 of its updates came without a pull request, and azure devops lists pushes without saying whether one went around its policies";
+const UNKNOWN: &str =
+    "whether 1 of the pull requests completed into it went around its policies is not known";
+const REFUSED: &str = "not authenticated: HTTP 401: TF400813";
+
+type Change = fn(&mut Responses);
+
+fn refused() -> (u16, String) {
+    (401, r#"{"message":"TF400813"}"#.to_owned())
+}
+
+/// change the json one address answers with.
+fn edit(responses: &mut Responses, url: &str, change: impl FnOnce(&mut Value)) {
+    let (_, body) = responses.get_mut(&format!("{BASE}/{url}")).unwrap();
+    let mut value = serde_json::from_str(body).unwrap();
+    change(&mut value);
+    *body = value.to_string();
+}
+
+/// have the completion of pull request 12 say whether it bypassed the policies.
+fn say(responses: &mut Responses, bypassed: &str) {
+    edit(responses, THREADS, |threads| {
+        threads["value"][1]["properties"]["BypassPolicy"]["$value"] = bypassed.into();
+    });
+}
+
+/// add another change of status to pull request 12, a second after its completion.
+fn say_again(responses: &mut Responses, status: &str, bypassed: &str) {
+    edit(responses, THREADS, |threads| {
+        let mut thread = threads["value"][1].clone();
+        thread["publishedDate"] = "2026-03-19T12:00:01Z".into();
+        thread["properties"]["CodeReviewStatus"]["$value"] = status.into();
+        thread["properties"]["BypassPolicy"]["$value"] = bypassed.into();
+        threads["value"].as_array_mut().unwrap().push(thread);
+    });
+}
+
+fn drop_first(listing: &mut Value) {
+    listing["value"].as_array_mut().unwrap().remove(0);
+}
+
+fn drop_second(listing: &mut Value) {
+    listing["value"].as_array_mut().unwrap().remove(1);
+}
+
+fn without_property(threads: &mut Value) {
+    let properties = threads["value"][1]["properties"].as_object_mut().unwrap();
+    properties.remove("BypassPolicy").unwrap();
+}
+
+/// the outcomes for main, when its one update is the completion of pull request 12.
+fn on_main(rules: &str, change: Change) -> Vec<Outcome> {
+    let mut responses = project(3);
+    edit(&mut responses, PUSHES, drop_second);
+    change(&mut responses);
+    let report = process::check(&load(rules), &collect(&responses).0, &[]).unwrap();
+    report.branches[0].outcomes.clone()
+}
+
+#[test]
+fn no_bypass_is_told_only_when_every_update_is_known_not_to_be_one() {
+    let cannot_tell = |reason: &str| Outcome::CannotTell(reason.to_owned());
+    let bypass = "1 of them, the first a bypass at 2026-03-19T12:00:00.657Z";
+    let cases: [(&str, Change, Outcome); 15] = [
+        ("false", |_| {}, Outcome::Kept),
+        (
+            "true",
+            |found| say(found, "True"),
+            Outcome::Broken(bypass.into()),
+        ),
+        (
+            "true, completed as the period ended",
+            |found| {
+                say(found, "True");
+                edit(found, COMPLETED, |listing| {
+                    listing["value"][0]["closedDate"] = NOW.into();
+                });
+            },
+            Outcome::Kept,
+        ),
+        (
+            "true, then false",
+            |found| {
+                say(found, "True");
+                say_again(found, "Completed", "False");
+            },
+            Outcome::Broken(bypass.into()),
+        ),
+        (
+            "false, then true",
+            |found| say_again(found, "Completed", "True"),
+            Outcome::Broken(bypass.replace("00.657", "01.000")),
+        ),
+        (
+            "false, another value, then false",
+            |found| {
+                say_again(found, "Completed", "");
+                say_again(found, "Completed", "False");
+            },
+            cannot_tell(UNKNOWN),
+        ),
+        (
+            "false, and abandoned once",
+            |found| say_again(found, "Abandoned", ""),
+            Outcome::Kept,
+        ),
+        (
+            "no property",
+            |found| edit(found, THREADS, without_property),
+            cannot_tell(UNKNOWN),
+        ),
+        (
+            "a property with another value",
+            |found| say(found, ""),
+            cannot_tell(UNKNOWN),
+        ),
+        (
+            "no completion thread",
+            |found| edit(found, THREADS, drop_second),
+            cannot_tell(UNKNOWN),
+        ),
+        (
+            "threads refused after the first page",
+            |found| {
+                found.insert(format!("{BASE}/{THREADS}&continuationToken=2"), refused());
+            },
+            cannot_tell(UNKNOWN),
+        ),
+        (
+            "a push without a pull request",
+            |found| *found = project(3),
+            cannot_tell(DIRECT),
+        ),
+        (
+            "a push without a pull request, and no property",
+            |found| {
+                *found = project(3);
+                edit(found, THREADS, without_property);
+            },
+            cannot_tell(&format!("{UNKNOWN}; {DIRECT}")),
+        ),
+        (
+            "pushes refused",
+            |found| {
+                found.insert(format!("{BASE}/{PUSHES}"), refused());
+            },
+            cannot_tell(&format!(
+                "its pushes could not be read ({REFUSED}), and one may have gone around its policies"
+            )),
+        ),
+        (
+            "completed pull requests refused",
+            |found| {
+                found.insert(format!("{BASE}/{COMPLETED}"), refused());
+            },
+            cannot_tell(&format!("its bypasses could not be read ({REFUSED})")),
+        ),
+    ];
+    for (case, change, expected) in cases {
+        assert_eq!(on_main(NO_BYPASS, change), [expected], "{case}");
+    }
+}
+
+#[test]
+fn only_the_push_that_completed_a_pull_request_is_its_merge() {
+    let at = "2026-03-19T12:00:00.100Z";
+    let cases: [(&str, Change, &str, &str); 4] = [
+        (
+            "the merge of a pull request into another branch",
+            |found| {
+                into_release(found, 13, refused());
+                edit(found, COMPLETED, drop_first);
+            },
+            "1",
+            at,
+        ),
+        (
+            "the merge of a bypass in another repository",
+            |found| {
+                say(found, "True");
+                edit(found, COMPLETED, |listing| {
+                    listing["value"][0]["repository"]["id"] = PROJECT_ID.into();
+                });
+            },
+            "1",
+            at,
+        ),
+        (
+            "the merge of a pull request completed without a push",
+            |found| {
+                edit(found, COMPLETED, |listing| {
+                    let pull = &mut listing["value"][0];
+                    pull["lastMergeTargetCommit"] = pull["lastMergeCommit"].clone();
+                });
+            },
+            "1",
+            at,
+        ),
+        (
+            "a merge taken back, then pushed again",
+            |found| {
+                edit(found, PUSHES, |listing| {
+                    let pushes = listing["value"].as_array_mut().unwrap();
+                    for (id, date) in [(40, "2026-03-20T09:00:00Z"), (41, "2026-03-21T09:00:00Z")] {
+                        let mut push = pushes[0].clone();
+                        push["pushId"] = id.into();
+                        push["date"] = date.into();
+                        let update = &mut push["refUpdates"][0];
+                        let old = update["oldObjectId"].take();
+                        update["oldObjectId"] = update["newObjectId"].take();
+                        update["newObjectId"] = old;
+                        pushes.insert(0, push);
+                    }
+                });
+            },
+            "2",
+            "2026-03-20T09:00:00.000Z",
+        ),
+    ];
+    let rules = format!("{NO_BYPASS}  - name: s\n    without: push\n");
+    for (case, change, direct, first) in cases {
+        let expected = [
+            Outcome::CannotTell(DIRECT.replacen('1', direct, 1)),
+            Outcome::Broken(format!("{direct} of them, the first a push at {first}")),
+        ];
+        assert_eq!(on_main(&rules, change), expected, "{case}");
+    }
+}
+
+/// add a pull request completed into the branch `release`.
+fn into_release(responses: &mut Responses, number: u64, threads: (u16, String)) {
+    let release = |url: &str| format!("{BASE}/{url}").replace("Fmain&", "Frelease&");
+    let none = || (200, r#"{"count":0,"value":[]}"#.to_owned());
+    edit(responses, COMPLETED, |listing| {
+        let mut pull = listing["value"][0].clone();
+        pull["pullRequestId"] = number.into();
+        pull["targetRefName"] = "refs/heads/release".into();
+        listing["value"].as_array_mut().unwrap().push(pull);
+    });
+    responses.extend([
+        (release(POLICIES), none()),
+        (release(PUSHES), none()),
+        (
+            format!("{BASE}/{THREADS}").replace("/12/", &format!("/{number}/")),
+            threads,
+        ),
+        (
+            format!("{BASE}/{EVALUATIONS}").replace("F12&", &format!("F{number}&")),
+            none(),
+        ),
+    ]);
+}
+
+#[test]
+fn a_bypass_belongs_to_the_branch_its_pull_request_went_into() {
+    let mut responses = project(3);
+    say(&mut responses, "True");
+    // someone other than its author completed it.
+    edit(&mut responses, THREADS, |threads| {
+        threads["value"][1]["identities"]["1"] = serde_json::from_str(&user(4)).unwrap();
+    });
+    let threads = responses[&format!("{BASE}/{THREADS}")].clone();
+    say(&mut responses, "False");
+    into_release(&mut responses, 13, threads);
+    into_release(&mut responses, 14, refused());
+    let (collection, transcripts) = collect(&responses);
+    let derived = &collection.contents.derived;
+    let bypasses = derived
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == event::BYPASS)
+        .collect::<Vec<_>>();
+    assert_eq!(bypasses.len(), 1);
+    assert!(bypasses[0].uid.ends_with("/pull/13/bypass"));
+    let release = "azure:example/platform/service@release";
+    assert_eq!(
+        (
+            derived.name(bypasses[0].parent.as_deref().unwrap()),
+            bypasses[0].occurred_at.as_deref()
+        ),
+        (release, Some("2026-03-19T12:00:00.657Z"))
+    );
+    let cited = |ids: &[String]| {
+        ids.iter()
+            .map(|id| {
+                let read = transcripts.iter().find(|read| &read.id == id).unwrap();
+                let about = ["number", "branch"].map(|name| read.parameter(name));
+                (read.contents.resource.as_str(), about[0].or(about[1]))
+            })
+            .collect::<Vec<_>>()
+    };
+    let by = derived
+        .relations
+        .iter()
+        .find(|link| link.from == bypasses[0].uid)
+        .unwrap();
+    assert_eq!(derived.name(&by.to), "azure:user4@example.org");
+    assert_eq!(
+        cited(&by.transcripts),
+        [("azure/pull-request-threads/v1", Some("13"))]
+    );
+    // each statement cites every response it rests on, and no other.
+    let about = |branch: &str| {
+        let statement = collection.statement_about(branch, aspect::BYPASSES);
+        let statement = statement.unwrap();
+        let population = statement.population.as_ref().unwrap();
+        assert_eq!(population.interval.as_ref().unwrap().until, NOW);
+        (cited(&statement.transcripts), statement.note.as_deref())
+    };
+    assert_eq!(
+        about("azure:example/platform/service@main"),
+        (
+            vec![
+                ("azure/completed-pull-requests/v1", None),
+                ("azure/pull-request-threads/v1", Some("12")),
+                ("azure/pushes/v1", Some("main")),
+            ],
+            Some(DIRECT)
+        )
+    );
+    assert_eq!(
+        about(release),
+        (
+            vec![
+                ("azure/completed-pull-requests/v1", None),
+                ("azure/pull-request-threads/v1", Some("13")),
+                ("azure/pull-request-threads/v1", Some("14")),
+                ("azure/pushes/v1", Some("release")),
+            ],
+            Some(UNKNOWN)
+        )
+    );
+    // one that was found is one, whatever is not known of the others.
+    let report = process::check(&load(NO_BYPASS), &collection, &[]).unwrap();
+    let labels = report
+        .branches
+        .iter()
+        .map(|row| (row.item.as_str(), row.outcomes[0].label()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [
+            ("azure:example/platform/service@main", "cannot tell"),
+            (release, "broken"),
+        ]
+    );
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+#[test]
+fn an_organisation_collection_says_nothing_of_bypasses() {
+    let mut responses = project(3);
+    responses.insert(
+        format!("{ROOT}/_apis/projects?%24top=100&api-version=7.1"),
+        (
+            200,
+            format!(r#"{{"count":1,"value":[{{"id":"{PROJECT_ID}","name":"platform"}}]}}"#),
+        ),
+    );
+    let (collection, _) = common::collect("azure:example", "2026-01-01T00:00:00Z", NOW, |url| {
+        common::answer(responses.get(url), url)
+    });
+    let main =
+        |aspect: &str| collection.statement_about("azure:example/platform/service@main", aspect);
+    assert!(main(aspect::BRANCH_RULES).is_some());
+    assert!(main(aspect::BYPASSES).is_none());
 }

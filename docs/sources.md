@@ -76,7 +76,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | how a branch’s rules changed in the period | ruleset history | not read | not read |
 | checks on a change | check runs and commit statuses | pipelines, and the jobs on the latest commit | policy evaluations |
 | branch updates | the branch’s activity | push events | pushes |
-| updates that bypassed a branch’s rules | rule suites | not read | not read |
+| updates that bypassed a branch’s rules | rule suites | not read | the completion of each pull request |
 | whether an account is a person’s or a bot’s | the account’s type | the account’s `bot` flag, where a response has it | not read |
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
 | changed files | the pull request’s file list | the merge request’s diffs | |
@@ -216,7 +216,13 @@ visible parts of public projects.
   withdrawn`, and a push to a pull request as a `commit`.
 - **people and bots.** azure devops doesn’t say whether an account is a
   person’s, so a step with `by: another person` never finds one there.
-- **merges.** a push counts as a merge when it ends on the merge commit of a
-  completed pull request. force pushes look like ordinary pushes.
+- **merges.** a push counts as a merge when it takes the branch to the merge
+  commit of a pull request completed into it, from the commit that pull request
+  was merged onto. force pushes look like ordinary pushes.
+- **bypasses.** the completion of a pull request says whether it bypassed the
+  branch’s policies, and divinate records each one that did. a push doesn’t
+  say. so when the branch was updated without a pull request in the period, or
+  what a completion says couldn’t be read, the `bypasses` row has a note, and
+  `without: bypass` is `cannot tell` unless a bypass was found.
 - **account names** are email addresses on azure devops, and they end up in
   `evidence/`.

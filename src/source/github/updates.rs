@@ -70,12 +70,12 @@ pub(super) fn bypasses(branch: &Entity, transcripts: &[Transcript], work: &mut W
     // the shortest month has 28 days.
     let note = (reached(listing) > Some(time::Duration::days(28)))
         .then(|| "github reports one month of bypasses, so earlier ones are missing".into());
-    work.bypasses(branch, happened, note, listing)
+    work.bypasses(branch, happened, note, &[listing])
 }
 
 /// the bypasses of a listing in its period. github's second page repeats the
 /// first, so each one counts once.
-fn bypassed(listing: &Transcript) -> std::result::Result<Vec<Happened>, String> {
+fn bypassed(listing: &Transcript) -> std::result::Result<Vec<(Happened, &Transcript)>, String> {
     let period = Span::of(listing);
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
@@ -93,7 +93,8 @@ fn bypassed(listing: &Transcript) -> std::result::Result<Vec<Happened>, String> 
             continue;
         }
         let who = json!({ "id": suite["actor_id"], "login": suite["actor_name"] });
-        found.push(Happened::new(event::BYPASS, format!("rule-suite/{id}"), at).by(actor(&who)));
+        let bypass = Happened::new(event::BYPASS, format!("rule-suite/{id}"), at).by(actor(&who));
+        found.push((bypass, listing));
     }
     Ok(found)
 }
