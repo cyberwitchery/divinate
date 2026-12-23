@@ -17,7 +17,7 @@ use crate::transcript::Transcript;
 use crate::{content_id, read_json, write_json};
 
 /// the version of the rules that turn transcripts into statements.
-pub const DERIVATION: &str = "18";
+pub const DERIVATION: &str = "19";
 
 /// the first of these versions that calls an account a `user` only when its
 /// source says so. the ones before it also did when the source said nothing.

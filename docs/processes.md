@@ -48,7 +48,7 @@ each of those items.
 |---|---|
 | `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert), `release`, or `deployment` |
 | `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high`. for a deployment, it is its environment, such as `production` |
-| `when` | `opened` picks the items opened in the period, which is the default. `merged` picks the pull requests merged in it |
+| `when` | `opened` picks the items opened in the period, which is the default. `merged` picks the pull requests merged in it. `open` and `dismissed` pick [findings](#findings) |
 | `into` | only pull requests into this branch. give a branch name, or `default branch` for the default branch of each repository |
 | `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**` |
 
@@ -422,6 +422,51 @@ steps:
     event: [closed, dismissed]
     within: 30d
 ```
+
+this looks at the alerts opened in the period. an alert that was opened
+before it and never fixed isn’t among them, however long it has been open. add
+`when: open` to pick every alert that was open at some time in the period,
+whenever it was opened:
+
+```yaml
+process: no high finding stays open
+items:
+  kind: finding
+  label: high
+  when: open
+steps:
+  - name: dealt with
+    event: [closed, dismissed]
+    within: 30d
+```
+
+`within` still counts from when the alert was opened, so an old alert that is
+still open is `broken`, and so is one that was fixed late in the period.
+
+`when: dismissed` picks the alerts that were dismissed in the period, to ask
+who did it:
+
+```yaml
+process: dismissals
+items:
+  kind: finding
+  when: dismissed
+steps:
+  - name: by the security team
+    event: dismissed
+    by: [alice, bob]
+```
+
+an alert that dependabot dismissed by a rule was dismissed by nobody, so it is
+`broken` here. a secret that was resolved for any reason but `revoked` counts
+as dismissed.
+
+when one of the scanners isn’t set up, a line that starts with `note:` below
+the number of findings says so. the results are then about the other scanners.
+
+github only. a collection made before divinate recorded which alerts were
+open answers `cannot tell` for both, and so does one a pack made, unless the
+pack records a `backlog`.
 
 ## branch rules
 

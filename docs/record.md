@@ -33,6 +33,7 @@ project on gitlab and azure devops) the rows are:
 | merged changes | how many pull requests were merged in the period, whenever they were opened |
 | releases | how many releases were published in the period |
 | code scanning findings, dependency findings, secret findings | how many alerts each github scanner opened in the period |
+| code scanning backlog, dependency backlog, secret backlog | how many alerts of each github scanner were open at some time in the period, whenever they were opened |
 
 when you collect a whole organisation or group, you get a block for it with a
 `repositories` row, and a block per repository below that. an azure devops
@@ -88,7 +89,7 @@ the record also holds everything that happened to each of them:
 | opened | everything | when it was opened, and by whom |
 | comment | tickets, changes | a person commented. messages the platform writes itself are left out |
 | closed, reopened | everything | it was closed, or opened again |
-| dismissed | findings | someone set the alert aside without a fix |
+| dismissed | findings | someone set the alert aside without a fix, or a dependabot rule did, and then nobody is named. a secret resolved for any reason but `revoked` counts |
 | approval, changes requested | changes | a review, and who gave it |
 | approval withdrawn | changes | a reviewer took their approval back, or it was dismissed |
 | commit | changes | a commit was added to the pull request |
@@ -114,7 +115,9 @@ tickets, pull requests, findings, and releases are read for a period, which is
 the last 90 days unless you pass `--from` and `--until`. a ticket is part of a
 collection when it was opened in the period, a pull request when it was
 opened or merged in it, and a release when it was published in it. an old ticket that’s still open is left out, so pick a
-period that starts early enough for the rule you want to check.
+period that starts early enough for the rule you want to check. a finding is
+part of it when it was open at some time in the period, however old it is. the
+`findings` rows count only the ones opened in it, and the `backlog` rows all.
 
 branch settings work differently. the platform only tells divinate what the
 settings are right now, so each collection holds the settings as of the moment

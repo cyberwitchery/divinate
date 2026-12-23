@@ -567,6 +567,221 @@ steps:
     assert_eq!(found, [["kept"], ["broken"], ["broken"]]);
 }
 
+/// what a step says of the code scanning alerts of one repository, by number.
+fn alerts(when: &str, step: &str, listing: &[String]) -> BTreeMap<u64, Outcome> {
+    let mut responses = repository(3);
+    responses.insert(
+        format!("{API}/code-scanning/alerts?state=all&per_page=100"),
+        page(listing),
+    );
+    responses.insert(
+        format!("{API}/secret-scanning/alerts?per_page=100"),
+        page(&[]),
+    );
+    let text = format!(
+        "process: p\nitems:\n  kind: finding\n  when: {when}\nsteps:\n  - name: s\n    {step}\n"
+    );
+    checked_with(&text, &collect(&responses).0)
+        .rows
+        .into_iter()
+        .map(|mut row| {
+            let number = row.item.rsplit_once('#').unwrap().1.parse().unwrap();
+            (number, row.outcomes.remove(0))
+        })
+        .collect()
+}
+
+fn code_alert(number: u64, opened: &str, rest: &str) -> String {
+    format!(r#"{{"number":{number},"created_at":"{opened}","rule":{{"severity":"note"}},{rest}}}"#)
+}
+
+fn set_aside(at: &str, by: u64) -> String {
+    format!(
+        r#""state":"dismissed","dismissed_at":"{at}","dismissed_by":{}"#,
+        user(by)
+    )
+}
+
+#[test]
+fn a_check_of_findings_says_which_scanner_is_not_set_up() {
+    let mut responses = repository(3);
+    responses.insert(
+        format!("{API}/secret-scanning/alerts?per_page=100"),
+        page(&[]),
+    );
+    let (collection, _) = collect(&responses);
+    for (when, list) in [
+        ("opened", "dependency findings"),
+        ("open", "dependency backlog"),
+    ] {
+        let text = format!(
+            "process: p\nitems:\n  kind: finding\n  when: {when}\nsteps:\n  - name: s\n    event: closed\n"
+        );
+        let report = checked_with(&text, &collection);
+        // the scanner that is on and found nothing has no note.
+        let notes = &report.selected.as_ref().unwrap().notes;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with(&format!("{list}: the scanner is not set up")));
+        assert!(process::render(&report).contains(&notes[0]));
+    }
+}
+
+#[test]
+fn findings_open_in_the_period_are_picked_whenever_they_were_opened() {
+    let old = "2025-06-01T09:00:00Z";
+    let listing = [
+        code_alert(1, old, r#""state":"open""#),
+        // fixed late, but in the period.
+        code_alert(
+            2,
+            old,
+            r#""state":"fixed","fixed_at":"2026-02-10T09:00:00Z""#,
+        ),
+        // fixed late, before the period.
+        code_alert(
+            3,
+            old,
+            r#""state":"fixed","fixed_at":"2025-12-31T09:00:00Z""#,
+        ),
+        code_alert(
+            4,
+            "2026-02-01T09:00:00Z",
+            r#""state":"fixed","fixed_at":"2026-02-10T09:00:00Z""#,
+        ),
+        // opened a week before the collection.
+        code_alert(5, "2026-03-20T09:00:00Z", r#""state":"open""#),
+        // closed at a time github does not give.
+        code_alert(6, old, r#""state":"fixed""#),
+    ];
+    let step = "event: [closed, dismissed]\n    within: 30d";
+    let found = alerts("open", step, &listing);
+    let labels = found
+        .iter()
+        .map(|(number, outcome)| (*number, outcome.label()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        labels,
+        [
+            (1, "broken"),
+            (2, "broken"),
+            (4, "kept"),
+            (5, "pending"),
+            (6, "cannot tell")
+        ]
+    );
+    // the default is still those opened in the period.
+    let opened = alerts("opened", step, &listing);
+    assert_eq!(opened.into_keys().collect::<Vec<_>>(), [4, 5]);
+}
+
+#[test]
+fn findings_dismissed_in_the_period_are_picked_and_held_to_who_dismissed_them() {
+    let old = "2025-06-01T09:00:00Z";
+    let listing = [
+        code_alert(1, old, &set_aside("2026-02-10T09:00:00Z", 3)),
+        code_alert(2, old, &set_aside("2026-02-10T09:00:00Z", 4)),
+        // dismissed before the period.
+        code_alert(3, old, &set_aside("2025-12-31T09:00:00Z", 4)),
+        // dismissed, and fixed later.
+        code_alert(
+            4,
+            old,
+            &format!(
+                r#"{},"fixed_at":"2026-03-10T09:00:00Z""#,
+                set_aside("2026-02-10T09:00:00Z", 4).replace("dismissed\",", "fixed\",")
+            ),
+        ),
+        // never dismissed.
+        code_alert(
+            5,
+            old,
+            r#""state":"fixed","fixed_at":"2026-02-10T09:00:00Z""#,
+        ),
+        code_alert(6, old, r#""state":"open""#),
+        // dismissed after the period.
+        code_alert(8, old, &set_aside("2026-04-10T09:00:00Z", 4)),
+        // dismissed by a rule of the repository, and so by nobody.
+        code_alert(
+            7,
+            old,
+            r#""state":"auto_dismissed","auto_dismissed_at":"2026-02-10T09:00:00Z""#,
+        ),
+    ];
+    let found = alerts("dismissed", "event: dismissed\n    by: [user3]", &listing);
+    let broken = || Outcome::Broken("no dismissed by user3".into());
+    assert_eq!(
+        found,
+        BTreeMap::from([
+            (1, Outcome::Kept),
+            (2, broken()),
+            (4, broken()),
+            (7, broken())
+        ])
+    );
+}
+
+#[test]
+fn a_secret_that_was_not_revoked_was_dismissed() {
+    let secret = |number: u64, resolution: &str| {
+        format!(
+            r#"{{"number":{number},"created_at":"2026-02-01T09:00:00Z","state":"resolved","resolution":"{resolution}","resolved_at":"2026-02-10T09:00:00Z","resolved_by":{}}}"#,
+            user(3)
+        )
+    };
+    let mut responses = repository(3);
+    responses.insert(
+        format!("{API}/secret-scanning/alerts?per_page=100"),
+        page(&[
+            secret(1, "revoked"),
+            secret(2, "wont_fix"),
+            secret(3, "false_positive"),
+            secret(4, "used_in_tests"),
+        ]),
+    );
+    let text = "process: p\nitems:\n  kind: finding\n  when: dismissed\nsteps:\n  - name: s\n    event: dismissed\n    by: [user3]\n";
+    let report = checked_with(text, &collect(&responses).0);
+    let found = report
+        .rows
+        .iter()
+        .filter(|row| row.item.contains("secret-scanning"))
+        .map(|row| (row.item.rsplit_once('#').unwrap().1, labels(row)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            ("2", vec!["kept"]),
+            ("3", vec!["kept"]),
+            ("4", vec!["kept"])
+        ]
+    );
+}
+
+#[test]
+fn only_findings_are_picked_by_when_they_were_open_or_dismissed() {
+    for when in ["open", "dismissed"] {
+        let text = |kind: &str| {
+            format!("process: p\nitems:\n  kind: {kind}\n  when: {when}\nsteps:\n  - name: s\n    event: closed\n")
+        };
+        assert!(definition(&text("finding")).is_ok());
+        for kind in ["ticket", "change", "release"] {
+            assert!(definition(&text(kind)).is_err(), "{kind} {when}");
+        }
+    }
+    // a collection from before they were recorded has no such list, which is
+    // not an empty one.
+    let mut collection = collect(&repository(3)).0;
+    collection
+        .contents
+        .derived
+        .statements
+        .retain(|statement| !statement.aspect.ends_with("backlog"));
+    let text = "process: p\nitems:\n  kind: finding\n  when: open\nsteps:\n  - name: s\n    event: closed\n";
+    assert_eq!(
+        checked_with(text, &collection).selected.unwrap_err(),
+        "this collection does not say which findings were open in its period"
+    );
+}
+
 const MERGED: &str = r"
 process: merged changes
 items:

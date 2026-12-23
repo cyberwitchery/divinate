@@ -79,7 +79,11 @@ pub fn check_with<'a>(
     let Some(items) = &process.items else {
         return Ok(report);
     };
-    let (members, interval) = match members(items, derived) {
+    let Listed {
+        members,
+        interval,
+        notes,
+    } = match index.members(items)? {
         Ok(found) => found,
         Err(reason) => {
             report.selected = Err(reason);
@@ -99,6 +103,7 @@ pub fn check_with<'a>(
         paths: items.paths.as_ref().map(|paths| paths.0.clone()),
         read: members.len(),
         interval,
+        notes,
     });
     let chosen = index.chosen(items, &members);
     // what a pack is shown: the items of which something can be said.
@@ -271,24 +276,44 @@ fn answered(uses: &str, answer: &Value) -> Result<Outcome> {
     })
 }
 
+/// the items a process is about, before its filters.
+struct Listed<'a> {
+    members: Vec<&'a str>,
+    interval: Option<Interval>,
+    /// what the record notes about the lists they come from.
+    notes: Vec<String>,
+}
+
 /// the items a process is about: whatever the collection's populations of
 /// that kind list, with the period they cover. if one of them could not be
 /// read, nothing can be said about "every" item.
-fn members<'a>(
-    items: &Selection,
-    derived: &'a Derived,
-) -> std::result::Result<(Vec<&'a str>, Option<Interval>), String> {
-    let merged = items.when == When::Merged;
+fn members<'a>(items: &Selection, derived: &'a Derived) -> std::result::Result<Listed<'a>, String> {
+    // what was dismissed in the period was open in it until then.
+    let listed = match items.when {
+        When::Dismissed => When::Open,
+        when => when,
+    };
     let populations = derived
         .statements
         .iter()
         .filter_map(|statement| Some((statement, statement.population.as_ref()?)))
         .filter(|(statement, population)| {
-            population.of == items.kind && (statement.aspect == aspect::MERGED_CHANGES) == merged
+            let lists = if statement.aspect == aspect::MERGED_CHANGES {
+                When::Merged
+            } else if statement.aspect.ends_with(aspect::BACKLOG) {
+                When::Open
+            } else {
+                When::Opened
+            };
+            population.of == items.kind && lists == listed
         })
         .collect::<Vec<_>>();
     let mut members = Vec::new();
+    let mut notes = Vec::new();
     for (statement, _) in &populations {
+        if let Some(note) = &statement.note {
+            notes.push(format!("{}: {note}", statement.aspect));
+        }
         let Some(value) = statement.reading.value() else {
             let reason = statement.reading.gap_reason().unwrap_or_default();
             return Err(format!("the {}s could not be read ({reason})", items.kind));
@@ -302,9 +327,20 @@ fn members<'a>(
         );
     }
     let Some((_, population)) = populations.first() else {
-        return Err(format!("this collection did not read {}s", items.kind));
+        return Err(if listed == When::Open {
+            format!(
+                "this collection does not say which {}s were open in its period",
+                items.kind
+            )
+        } else {
+            format!("this collection did not read {}s", items.kind)
+        });
     };
-    Ok((members, population.interval.clone()))
+    Ok(Listed {
+        members,
+        interval: population.interval.clone(),
+        notes,
+    })
 }
 
 /// one row per branch the collection read, with the outcome of each rule.
@@ -539,6 +575,43 @@ impl<'a> Index<'a> {
                 .collect();
         }
         described
+    }
+
+    /// the items a process is about, before its filters.
+    fn members(&self, items: &Selection) -> Result<std::result::Result<Listed<'a>, String>> {
+        let mut listed = match members(items, self.derived) {
+            Ok(found) => found,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if items.when == When::Dismissed {
+            let Some(period) = &listed.interval else {
+                return Ok(Err("the period of the collection is not known".into()));
+            };
+            let (from, until) = (parse_time(&period.from)?, parse_time(&period.until)?);
+            let mut dismissed = Vec::new();
+            for uid in listed.members {
+                if self.dismissed(uid, from, until)? {
+                    dismissed.push(uid);
+                }
+            }
+            listed.members = dismissed;
+        }
+        Ok(Ok(listed))
+    }
+
+    /// whether an item was dismissed in a period. one whose events could not
+    /// be read may have been, and stays in.
+    fn dismissed(&self, uid: &str, from: OffsetDateTime, until: OffsetDateTime) -> Result<bool> {
+        let read = self.derived.statement(uid, aspect::EVENTS);
+        if read.is_none_or(|read| read.reading.gap_reason().is_some()) {
+            return Ok(true);
+        }
+        for event in self.events.get(uid).into_iter().flatten() {
+            if event.kind == event::DISMISSED && (from..until).contains(&at(event)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn opened(&self, item: &Entity) -> Option<String> {
@@ -1276,9 +1349,9 @@ impl<'a> Index<'a> {
             .events
             .get(target.uid.as_str())
             .map_or(&[][..], Vec::as_slice);
-        // a deployment that was not held back is over once it is made: what it
-        // lacks then, it lacks.
-        let closed = [event::CLOSED, event::DEPLOYED]
+        // a dismissed finding is over as a closed one is. a deployment that was
+        // not held back is over once it is made: what it lacks then, it lacks.
+        let closed = [event::CLOSED, event::DISMISSED, event::DEPLOYED]
             .into_iter()
             .find(|kind| events.iter().any(|event| event.kind == *kind));
         if let Some(outcome) = untimed(step, target, events) {
@@ -1449,7 +1522,16 @@ impl<'a> Index<'a> {
                 ))
             }
         } else if let Some(closed) = closed {
-            Outcome::Broken(format!("{closed} without {wanted}"))
+            let ended = |kind: &String| {
+                [event::CLOSED, event::DISMISSED].contains(&kind.as_str())
+                    && events.iter().any(|event| &event.kind == kind)
+            };
+            // it ended the way the step asks for, and still does not count.
+            Outcome::Broken(if step.event.0.iter().any(ended) {
+                format!("no {wanted}")
+            } else {
+                format!("{closed} without {wanted}")
+            })
         } else {
             Outcome::Pending(format!("no {wanted} yet"))
         })

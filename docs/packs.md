@@ -405,7 +405,9 @@ a statement has a `value`, or a `gap` with the reason when it couldn’t be
 read, and can have a `note`. to work with the built-in rules, use the same
 kinds, aspects, and events as divinate does: a `finding` has a state with
 `title`, `state`, `labels`, `opened_at`, and `closed_at`, and an `events`
-statement that lists its event entities.
+statement that lists its event entities. `when: open` and `when: dismissed`
+pick from a second list with the aspect `backlog`, of the findings that were
+open at some time in the period. without it they answer `cannot tell`.
 
 four rules make sure a pack’s collection can be trusted like any other:
 

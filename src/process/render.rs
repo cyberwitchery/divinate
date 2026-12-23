@@ -27,6 +27,8 @@ pub fn render(report: &Report) -> String {
                     When::Opened if selected.kind == "deployment" => "created",
                     When::Opened => "opened",
                     When::Merged => "merged",
+                    When::Open => "open at some time from",
+                    When::Dismissed => "dismissed",
                 };
                 let period = selected
                     .interval
@@ -61,6 +63,9 @@ pub fn render(report: &Report) -> String {
                     "{}s{period}: {} read{chosen}",
                     selected.kind, selected.read
                 );
+                for note in &selected.notes {
+                    let _ = writeln!(out, "  note: {}", line(note));
+                }
                 if !report.steps.is_empty() {
                     table(&mut out, "item", &report.steps, &report.rows);
                 }
