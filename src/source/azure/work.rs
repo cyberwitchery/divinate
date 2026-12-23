@@ -13,6 +13,7 @@ use super::capture::{
 };
 use super::facts::{is_uuid, values};
 use super::facts::{listed, BUILD_VALIDATION};
+use super::HOST;
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::parse_time;
@@ -279,7 +280,7 @@ fn work_items(
     Ok(())
 }
 
-/// derive every update of each default branch during the period. azure
+/// derive every update and every bypass of each branch during the period. azure
 /// devops does not say whether a push completed a pull request, so a push
 /// counts as a merge when it ends on the merge commit of a completed one.
 pub(super) fn updates(
@@ -288,6 +289,11 @@ pub(super) fn updates(
     work: &mut Work,
 ) -> Result<()> {
     let completed = find(transcripts, COMPLETED);
+    let pulls = completed.map(|listing| opened(listing, "closedDate"));
+    let pulls = pulls.unwrap_or_default();
+    let threads = all(transcripts, THREADS)
+        .filter_map(|threads| Some((threads.parameter("number")?, threads)))
+        .collect::<BTreeMap<_, _>>();
     for pushes in all(transcripts, PUSHES) {
         let name = pushes.parameter("branch").unwrap_or_default();
         let branch_name = format!("{}@{name}", pushes.contents.subject);
@@ -338,9 +344,98 @@ pub(super) fn updates(
                 })
                 .collect())
         };
+        if let Some(completed) = completed {
+            bypasses(branch, &happened, pushes, completed, &pulls, &threads, work)?;
+        }
         work.updates(branch, happened, None, pushes)?;
     }
     Ok(())
+}
+
+/// derive each of the completed `pulls` that went into a branch around its
+/// policies. no push says whether it was a bypass, so a direct one leaves a note.
+fn bypasses(
+    branch: &Entity,
+    updates: &std::result::Result<Vec<Happened>, String>,
+    pushes: &Transcript,
+    completed: &Transcript,
+    pulls: &[Value],
+    threads: &BTreeMap<&str, &Transcript>,
+    work: &mut Work,
+) -> Result<()> {
+    if let Some(reason) = completed.contents.termination.gap() {
+        return work.bypasses(branch, Err(reason), None, &[completed]);
+    }
+    let mut from = vec![completed];
+    let mut found = Vec::new();
+    let mut unknown = 0;
+    for pull in pulls {
+        let into = target_branch(pull).zip(pull["repository"]["id"].as_str());
+        let into = into.map(|(name, id)| HOST.uid(kind::BRANCH, &format!("{id}/{name}")));
+        if into.as_ref() != Some(&branch.uid) {
+            continue;
+        }
+        let number = pull["pullRequestId"].to_string();
+        let threads = threads.get(number.as_str()).copied();
+        from.extend(threads);
+        let thread = threads.and_then(completion).unwrap_or_default();
+        match (property(&thread, "BypassPolicy").as_str(), threads) {
+            (Some("True"), Some(threads)) => {
+                let bypass = Happened {
+                    kind: event::BYPASS,
+                    id: format!("pull/{number}/bypass"),
+                    at: moment(&thread["publishedDate"]),
+                    actor: who(&thread, "CodeReviewStatusUpdatedByIdentity"),
+                    name: None,
+                };
+                found.push((bypass, threads));
+            }
+            (Some("False"), _) => {}
+            _ => unknown += 1,
+        }
+    }
+    from.push(pushes);
+    let mut notes = Vec::new();
+    if unknown > 0 {
+        notes.push(format!(
+            "whether {unknown} of the pull requests completed into it went around its policies is not known"
+        ));
+    }
+    match updates {
+        Err(reason) => notes.push(format!(
+            "its pushes could not be read ({reason}), and one may have gone around its policies"
+        )),
+        Ok(updates) => {
+            let direct = updates.iter().filter(|update| update.kind != event::MERGE);
+            let direct = direct.count();
+            if direct > 0 {
+                notes.push(format!(
+                    "{direct} of its updates came without a pull request, and azure devops lists pushes without saying whether one went around its policies"
+                ));
+            }
+        }
+    }
+    let note = (!notes.is_empty()).then(|| notes.join("; "));
+    work.bypasses(branch, Ok(found), note, &from)
+}
+
+/// the thread of a pull request's completion, when its threads were read to the end.
+fn completion(threads: &Transcript) -> Option<Value> {
+    if threads.contents.termination.gap().is_some() {
+        return None;
+    }
+    let completed = |thread: &Value| property(thread, "CodeReviewStatus") == "Completed";
+    values(threads).into_iter().rfind(completed)
+}
+
+/// one of the properties azure devops gives a thread it wrote itself.
+fn property<'a>(thread: &'a Value, name: &str) -> &'a Value {
+    &thread["properties"][name]["$value"]
+}
+
+/// someone a thread is about, whom it names by a number of its own.
+fn who(thread: &Value, name: &str) -> Option<Actor> {
+    actor(&thread["identities"][property(thread, name).as_str()?])
 }
 
 fn names(labels: &Value) -> Vec<String> {
@@ -384,9 +479,8 @@ fn pull_details<'a>(
             continue;
         };
         let id = format!("pull/{number}/thread/{thread_id}");
-        let property = |name: &str| &thread["properties"][name]["$value"];
-        // the thread names the people it is about by a number of its own.
-        let who = |name: &str| actor(&thread["identities"][property(name).as_str()?]);
+        let property = |name: &str| property(&thread, name);
+        let who = |name: &str| who(&thread, name);
         let system = match property("CodeReviewThreadType").as_str() {
             Some("VoteUpdate") => Some((
                 match vote(property("CodeReviewVoteResult")) {

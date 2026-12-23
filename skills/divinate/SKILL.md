@@ -54,6 +54,7 @@ some more things to keep in mind:
 | does the branch require review? how many approvals? | the `review policy` row, or a `branches` rule with `approvals` |
 | does the branch require ci checks? | the `required checks` row, or a rule with `checks` |
 | did anyone push to the branch directly? | a rule with `without: [push, force push]` |
+| did anyone go around the branch’s rules? | a rule with `without: bypass` (github and azure devops) |
 | was every pull request into the default branch approved by someone else before the merge? | steps on `kind: change`, `when: merged`, `into: default branch` |
 | did a person approve it, and not only a bot? | the same step with `by: another person` |
 | were there as many approvers as the branch requires? | the same step with `at least: required`, or a number |

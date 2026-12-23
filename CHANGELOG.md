@@ -67,6 +67,10 @@ no verdicts.
 - on github, read each update of a branch that bypassed its rules, with who
   made it and when, and let a branch rule ask for none with `without: bypass`.
   github keeps them for one month
+- on azure devops, read each pull request completed around the policies of its
+  branch, with who completed it and when, for `without: bypass`. azure devops
+  lists pushes without saying whether one was a bypass, so for a branch updated
+  without a pull request the rule is `cannot tell` when none is found
 - on github, read each deployment created in the period with its statuses,
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of

@@ -49,7 +49,7 @@ into.
 | row | what it tells you |
 |---|---|
 | updates | how many times the branch was updated in the period: merges, pushes, and force pushes |
-| bypasses | how many of those updates went around the branch’s rules, on github |
+| bypasses | how many of those updates went around the branch’s rules, on github and azure devops |
 | branch protection | whether the platform protects the branch |
 | branch rules | the names of the rules or policies that apply to it |
 | review policy | how many approvals a pull request needs before it can be merged, and where that requirement comes from |
