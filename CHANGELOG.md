@@ -96,5 +96,8 @@ no verdicts.
 - on github, compare the branches read with the commit of each deployment of
   the period, and let a step ask for it with `commit: on a protected branch`,
   as for a release
+- a step with `named` or `of: required checks` looks at every event by an
+  account, not only its first. the built-in sources name no account for a
+  check, so this only showed in the collection of a pack
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

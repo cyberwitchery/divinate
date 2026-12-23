@@ -1543,7 +1543,8 @@ impl<'a> Index<'a> {
 
     /// the events a step counts on one item: of its kinds, before the bound,
     /// after the last event the step names, by the actors it allows, still
-    /// standing, and one per actor. `unsaid` is whether an account that is not
+    /// standing, and one per actor unless the step asks for them by name.
+    /// `unsaid` is whether an account that is not
     /// known to be a person's or a bot's counts as a person's.
     fn matching(
         &self,
@@ -1584,6 +1585,8 @@ impl<'a> Index<'a> {
                 })
             })
         };
+        // one per name is asked for, and one actor can be behind several names.
+        let by_name = step.named.is_some() || step.of.is_some();
         let mut seen = BTreeSet::new();
         Ok(timed
             .iter()
@@ -1605,7 +1608,7 @@ impl<'a> Index<'a> {
             .filter(|(time, event)| !taken_back(*time, event))
             // several events by one actor count once. a check has no actor,
             // and each one counts.
-            .filter(|(_, event)| actor(event).is_none_or(|who| seen.insert(who)))
+            .filter(|(_, event)| by_name || actor(event).is_none_or(|who| seen.insert(who)))
             .map(|(_, event)| *event)
             .collect())
     }

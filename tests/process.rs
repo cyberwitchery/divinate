@@ -1435,6 +1435,74 @@ fn a_step_can_ask_for_checks_by_name() {
 }
 
 #[test]
+fn checks_by_one_account_are_each_found_by_their_name() {
+    let run = |id: u64, name: &str| {
+        format!(
+            r#"{{"id":{id},"name":"{name}","status":"completed","conclusion":"success","completed_at":"2026-03-19T10:00:00Z"}}"#
+        )
+    };
+    let mut responses = repository(3);
+    let sha = format!("{}2", &HEAD[..39]);
+    responses.insert(
+        format!("{API}/commits/{sha}/check-runs?filter=all&per_page=100"),
+        (
+            200,
+            format!(
+                r#"{{"total_count":2,"check_runs":[{},{}]}}"#,
+                run(1, "build"),
+                run(2, "docs")
+            ),
+        ),
+    );
+    responses.insert(
+        format!("{API}/branches/main/protection"),
+        (
+            200,
+            r#"{"required_status_checks":{"contexts":["build","docs"]}}"#.to_owned(),
+        ),
+    );
+    let mut collection = collect(&responses).0;
+    // a pack can name the account behind a check. the built-in sources don't.
+    let derived = &mut collection.contents.derived;
+    let who = derived
+        .entities
+        .iter()
+        .find(|entity| entity.name == "github:user3")
+        .unwrap()
+        .uid
+        .clone();
+    let by = derived
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == "check passed")
+        .map(|check| divinate::model::Relation {
+            from: check.uid.clone(),
+            kind: "by".into(),
+            to: who.clone(),
+            basis: "recorded by the source".into(),
+            transcripts: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    assert!(by.len() >= 2);
+    derived.relations.extend(by);
+    for asked in ["named: [build, docs]", "of: required checks"] {
+        let text = format!(
+            "{ALL_MERGED}  into: main\nsteps:\n  - name: s\n    event: check passed\n    {asked}\n    before: merge\n"
+        );
+        let report = checked_with(&text, &collection);
+        assert_eq!(report.rows[0].outcomes, [Outcome::Kept], "{asked}");
+    }
+    // one account is still one, however many events it is behind.
+    let text = format!(
+        "{ALL_MERGED}  into: main\nsteps:\n  - name: s\n    event: check passed\n    at least: 2\n    before: merge\n"
+    );
+    assert_eq!(
+        labels(&checked_with(&text, &collection).rows[0]),
+        ["broken"]
+    );
+}
+
+#[test]
 fn a_step_can_ask_for_named_accounts() {
     let (collection, _) = collect(&repository(3));
     let step = |accounts: &str| {
