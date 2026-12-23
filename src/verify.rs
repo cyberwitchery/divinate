@@ -7,9 +7,9 @@
 use std::path::Path;
 
 use crate::error::{Error, Result};
+use crate::facts;
 use crate::pack::{self, NoPacks, Packs};
 use crate::record::{self, Collection, DERIVATION};
-use crate::{content_id, facts, transcript};
 
 #[derive(Debug, PartialEq, Eq)]
 /// what a verification covered.
@@ -62,24 +62,10 @@ fn verify_collection(
     packs: &dyn Packs,
     report: &mut Report,
 ) -> Result<()> {
-    let expected = content_id("col", &collection.contents)?;
-    if expected != collection.id {
-        return Err(Error::Verification(format!(
-            "collection {} does not match its contents ({expected})",
-            collection.id
-        )));
-    }
+    // loading compares each file with its id.
     let mut transcripts = Vec::new();
     for id in &collection.contents.transcripts {
-        let stored = record::load_transcript(state, id)?;
-        if &stored.id != id {
-            return Err(Error::Verification(format!(
-                "transcript file {id} holds transcript {}",
-                stored.id
-            )));
-        }
-        transcript::verify(&stored)?;
-        transcripts.push(stored);
+        transcripts.push(record::load_transcript(state, id)?);
     }
     report.collections += 1;
     report.transcripts += transcripts.len();

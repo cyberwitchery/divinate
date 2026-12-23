@@ -103,6 +103,11 @@ definitions. you can give several. each gets its own results, and the
 `check` doesn’t store anything, so you can run it as often as you like and
 with as many definitions as you like.
 
+`check`, `show`, and `ledger` compare every collection in `evidence/` with its
+checksum before they use any. if one was changed, they stop and name it. they
+don’t read the stored responses, so whether a collection says what the
+responses say is something only `verify` can tell.
+
 ## `divinate pack`
 
 ```text

@@ -79,12 +79,19 @@ when that happens. you can just let it run. if you’re in a hurry, pass a later
 `--from` to collect a shorter period, or `--no-files` to skip the files of
 each pull request.
 
-## `verify` fails
+## `verify` fails, or a command says a collection `does not match its contents`
 
-`verify` names the file that doesn’t match. something in the directory was
+divinate names the file that doesn’t match. something in the directory was
 changed, deleted, or lost in a copy. get the directory back from wherever you
 keep a copy of it. editing the files by hand won’t help, since every file is
 checked against its checksum.
+
+`check`, `show`, and `ledger` stop as well when any collection in the directory
+was changed, even if you asked about another one.
+
+if nobody touched the directory, a newer version of divinate may have written
+the collection, with something in it that yours doesn’t know. update divinate
+and try again.
 
 a line that says `derived by other rules` isn’t a failure. that collection was
 written by another version of divinate, and its files are intact.

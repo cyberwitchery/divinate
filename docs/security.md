@@ -56,6 +56,12 @@ and it finds a collection whose contents no longer match the stored responses.
 that makes it the right thing to run after a backup is restored, or when a
 colleague sends you their directory and you want to run your own rules on it.
 
+`check`, `show`, and `ledger` do a part of this each time: they refuse a
+collection that doesn’t match its own checksum. they don’t notice when the
+checksum was worked out again after the change. `verify` does, since it goes
+back to the stored responses, as long as you run the version of divinate, or of
+the pack, that wrote the collection.
+
 the directory isn’t signed, and the timestamps come from the clock of the
 machine that collected. somebody who wants to fake a directory from scratch
 can produce one that verifies. for an audit where that matters, the simple
