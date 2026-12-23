@@ -136,8 +136,10 @@ branches:
 ```
 
 - `items.kind` is `ticket`, `change`, `finding`, or `release`. `label` narrows
-  it down. `when` is `opened` (the default) or `merged`. `into` keeps only
-  pull requests into one branch, given by name or as `default branch`.
+  it down. `when` is `opened` (the default) or `merged`, and for findings also
+  `open` (open at some time in the period, whenever it was opened) or
+  `dismissed`. use `open` when the user asks about overdue alerts. `into` keeps
+  only pull requests into one branch, given by name or as `default branch`.
   `paths` keeps only pull requests that touch a matching file.
 - a step needs a `name` and an `event`. the events are `comment`, `closed`,
   `reopened`, `dismissed`, `approval`, `changes requested`, `merge`, `check

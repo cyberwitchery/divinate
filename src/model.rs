@@ -117,13 +117,18 @@ pub mod aspect {
     pub const MERGED_CHANGES: &str = "merged changes";
     /// the findings opened under a scope during a period.
     pub const FINDINGS: &str = "findings";
+    /// the findings open under a scope at some time in a period, whenever they
+    /// were opened. a source with several scanners has one each, whose aspect
+    /// ends in this word, such as `secret backlog`.
+    pub const BACKLOG: &str = "backlog";
     /// the releases published under a scope during a period.
     pub const RELEASES: &str = "releases";
     /// what a release is: its tag, when it was published, and what is attached.
     pub const RELEASE: &str = "release";
     /// what the attestations of each file attached to a release say.
     pub const ATTESTATIONS: &str = "attestations";
-    /// the commit a release was made from, and which branches read hold it.
+    /// the commit a release was made from or a deployment deployed, and which
+    /// branches read hold it.
     pub const COMMIT: &str = "commit";
     /// the run that built each file attached to a release, and how it ended.
     pub const BUILD: &str = "build";

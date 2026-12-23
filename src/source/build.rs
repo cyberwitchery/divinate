@@ -125,6 +125,14 @@ impl Span {
         let at = at.as_str().and_then(|at| parse_time(at).ok());
         matches!((self.0, at), (Some((from, until)), Some(at)) if from <= at && at < until)
     }
+
+    /// whether something that began and ended at these times was there at some
+    /// time in the period. an end that is not a time has not come.
+    pub fn overlaps(&self, began: &Value, ended: &Value) -> bool {
+        let time = |at: &Value| at.as_str().and_then(|at| parse_time(at).ok());
+        matches!((self.0, time(began)), (Some((from, until)), Some(began))
+            if began < until && time(ended).is_none_or(|ended| from <= ended))
+    }
 }
 
 /// the first transcript of a resource.

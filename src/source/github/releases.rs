@@ -267,7 +267,7 @@ pub(super) fn derive(
         work.build(&id, &files, &from)?;
         let mut commit = made_from(tag, repository, branches, transcripts);
         commit.from.insert(0, listing);
-        work.commit(&id, commit)?;
+        work.commit(kind::RELEASE, &id, commit)?;
     }
     work.population(kind::RELEASE, aspect::RELEASES, &[listing])
 }
@@ -282,29 +282,41 @@ fn made_from<'a>(
 ) -> Commit<'a> {
     let mut from = Vec::new();
     let commit = resolved(tag, transcripts, &mut from).map(|commit| {
-        let mut held = Vec::new();
-        for branch in branches {
-            let Some(name) = branch.name.strip_prefix(&format!("{}@", repository.name)) else {
-                continue;
-            };
-            let mut entry = json!({ "branch": branch.uid, "name": name });
-            let comparison = all(transcripts, COMPARISON).find(|reading| {
-                reading.parameter("branch") == Some(name)
-                    && reading.parameter("commit") == Some(commit.as_str())
-            });
-            match comparison.map(|reading| {
-                from.push(reading);
-                contains(reading)
-            }) {
-                Some(Ok(contains)) => entry["contains"] = Value::Bool(contains),
-                Some(Err(reason)) => entry["gap"] = Value::String(reason),
-                None => entry["gap"] = Value::String("it was not compared".into()),
-            }
-            held.push(entry);
-        }
+        let held = holding(&commit, repository, branches, transcripts, &mut from);
         json!({ "tag": tag, "commit": commit, "branches": held })
     });
     Commit { commit, from }
+}
+
+/// for each branch read, whether its history holds a commit, adding the
+/// readings that said so to `from`.
+pub(super) fn holding<'a>(
+    commit: &str,
+    repository: &Entity,
+    branches: &[Entity],
+    transcripts: &'a [Transcript],
+    from: &mut Vec<&'a Transcript>,
+) -> Vec<Value> {
+    let mut held = Vec::new();
+    for branch in branches {
+        let Some(name) = branch.name.strip_prefix(&format!("{}@", repository.name)) else {
+            continue;
+        };
+        let mut entry = json!({ "branch": branch.uid, "name": name });
+        let comparison = all(transcripts, COMPARISON).find(|reading| {
+            reading.parameter("branch") == Some(name) && reading.parameter("commit") == Some(commit)
+        });
+        match comparison.map(|reading| {
+            from.push(reading);
+            contains(reading)
+        }) {
+            Some(Ok(contains)) => entry["contains"] = Value::Bool(contains),
+            Some(Err(reason)) => entry["gap"] = Value::String(reason),
+            None => entry["gap"] = Value::String("it was not compared".into()),
+        }
+        held.push(entry);
+    }
+    held
 }
 
 /// the commit a tag points to, through its annotated tags, or why it is not known.

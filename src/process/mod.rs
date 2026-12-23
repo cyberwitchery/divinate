@@ -21,8 +21,8 @@ pub use check::{check, check_with};
 pub use render::{coverage, render, summary};
 
 use crate::error::{Error, Result};
-use crate::model::event;
 use crate::model::Interval;
+use crate::model::{event, kind};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -149,7 +149,8 @@ pub struct Selection {
     /// only items carrying a label that matches one of these patterns.
     pub label: Option<Patterns>,
     #[serde(default)]
-    /// which items of the period: those opened in it, or those merged in it.
+    /// which items of the period: those opened in it, those merged in it, or
+    /// the findings that were open at some time in it or dismissed in it.
     pub when: When,
     #[serde(default)]
     /// only changes into this branch: a branch name, or `default branch` for
@@ -168,6 +169,9 @@ pub enum When {
     #[default]
     Opened,
     Merged,
+    /// open at some time in the period, whenever it was opened.
+    Open,
+    Dismissed,
 }
 
 #[derive(Debug, Deserialize)]
@@ -216,8 +220,9 @@ pub struct Step {
     /// files whose names match count.
     pub build: Option<Build>,
     #[serde(default)]
-    /// instead of an event: the commit the release was made from is in the
-    /// history of a branch, as of the collection, such as `on a protected branch`.
+    /// instead of an event: the commit the release was made from or the
+    /// deployment deployed is in the history of a branch, as of the
+    /// collection, such as `on a protected branch`.
     pub commit: Option<Commit>,
     #[serde(default)]
     /// one such event for each of these names, such as the name of a check.
@@ -558,7 +563,8 @@ impl TryFrom<String> for Build {
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "String")]
-/// where the commit a release was made from must be, named in words.
+/// where the commit a release was made from or a deployment deployed must be,
+/// named in words.
 pub enum Commit {
     /// in the history of a branch that classic protection or a ruleset governs.
     OnProtectedBranch,
@@ -751,10 +757,28 @@ fn mapped_to_declared(process: &Process) -> Result<()> {
     Ok(())
 }
 
+/// refuse to pick anything but findings by when it was open or dismissed. no
+/// source lists the others that way.
+fn open_or_dismissed_findings(process: &Process) -> Result<()> {
+    match &process.items {
+        Some(items)
+            if matches!(items.when, When::Open | When::Dismissed)
+                && items.kind != kind::FINDING =>
+        {
+            Err(Error::Invalid(format!(
+                "`when: open` and `when: dismissed` pick findings, not {}s",
+                items.kind
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// refuse a definition whose measures or steps ask for something that
 /// cannot be checked.
 fn validate(process: &Process) -> Result<()> {
     mapped_to_declared(process)?;
+    open_or_dismissed_findings(process)?;
     for measure in &process.measures {
         let timed = measure.from.is_some() && measure.to.is_some();
         let known = |step: &String| process.steps.iter().any(|known| &known.name == step);
@@ -1020,6 +1044,9 @@ pub struct Selected {
     pub paths: Option<Vec<String>>,
     pub read: usize,
     pub interval: Option<Interval>,
+    /// what the record notes about the lists the items come from, such as a
+    /// scanner that is not set up.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

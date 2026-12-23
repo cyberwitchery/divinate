@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
 use crate::parse_time;
+use crate::source::build::all;
 use crate::source::reading::{self, failure, linked_page, percent_encode, Api, Reader};
 use crate::source::{Clock, Fetch, Period, Roots};
 use crate::transcript::{Termination, Transcript};
@@ -397,7 +398,9 @@ fn one_repository(
     ] {
         transcripts.push(reader.read(resource, &subject, &period, format!("{base}/{path}"))?);
     }
-    Ok(())
+    // last, since a repository that deploys often has many of these.
+    let deployed = super::deployments::commits(transcripts);
+    comparisons(reader, &subject, &base, deployed, transcripts)
 }
 
 /// the releases of a repository, the attestations of each file attached to
@@ -430,14 +433,6 @@ fn releases(
         runs.extend(super::releases::runs(&reading));
         transcripts.push(reading);
     }
-    let branches = transcripts
-        .iter()
-        .filter(|transcript| {
-            transcript.contents.resource == BRANCH_RULES && transcript.contents.subject == subject
-        })
-        .filter_map(|transcript| transcript.parameter("branch"))
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
     let mut commits = BTreeSet::new();
     for tag in tags {
         let reading = reader.read(
@@ -465,19 +460,7 @@ fn releases(
             commits.insert(commit);
         }
     }
-    for commit in &commits {
-        for branch in &branches {
-            transcripts.push(reader.read(
-                COMPARISON,
-                subject,
-                &[("branch", branch), ("commit", commit)],
-                format!(
-                    "{base}/compare/{}...{commit}?per_page=100",
-                    percent_encode(branch)
-                ),
-            )?);
-        }
-    }
+    comparisons(reader, subject, base, commits, transcripts)?;
     for run in runs {
         let parameters = run.parameters();
         let parameters = parameters
@@ -530,6 +513,42 @@ fn deployments(
             &[("run", &run)],
             format!("{base}/actions/runs/{run}/approvals"),
         )?);
+    }
+    Ok(())
+}
+
+/// each branch read against each of these commits, to know whether its history
+/// holds the commit. a commit that was compared already isn't again.
+fn comparisons(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    mut commits: BTreeSet<String>,
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let branches = transcripts
+        .iter()
+        .filter(|transcript| {
+            transcript.contents.resource == BRANCH_RULES && transcript.contents.subject == subject
+        })
+        .filter_map(|transcript| transcript.parameter("branch"))
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    for compared in all(transcripts, COMPARISON) {
+        commits.remove(compared.parameter("commit").unwrap_or_default());
+    }
+    for commit in &commits {
+        for branch in &branches {
+            transcripts.push(reader.read(
+                COMPARISON,
+                subject,
+                &[("branch", branch), ("commit", commit)],
+                format!(
+                    "{base}/compare/{}...{commit}?per_page=100",
+                    percent_encode(branch)
+                ),
+            )?);
+        }
     }
     Ok(())
 }

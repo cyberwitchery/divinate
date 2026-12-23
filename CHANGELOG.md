@@ -80,5 +80,24 @@ no verdicts.
   bypassed a branch's rules was recorded as a `user`
 - on github, read the check runs and commit statuses of a pull request in a
   repository whose object format is sha-256
+- on github, record the alerts that were open at some time in the period,
+  whenever they were opened, as the backlog of each scanner, and let a process
+  pick them with `when: open`. an alert that was opened before the period and
+  never fixed didn't show up in any check
+- let a process pick the findings that were dismissed in the period with
+  `when: dismissed`
+- record a dependabot alert that a rule dismissed as dismissed, a secret alert
+  resolved for any reason but `revoked` as dismissed instead of closed, and
+  keep the dismissal of an alert that was fixed later
+- a step on a finding that was dismissed in a way the step doesn't count is
+  `broken`, not `pending`
+- `check` prints what the record notes about the lists its items come from,
+  such as a scanner that isn't set up
+- on github, compare the branches read with the commit of each deployment of
+  the period, and let a step ask for it with `commit: on a protected branch`,
+  as for a release
+- a step with `named` or `of: required checks` looks at every event by an
+  account, not only its first. the built-in sources name no account for a
+  check, so this only showed in the collection of a pack
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

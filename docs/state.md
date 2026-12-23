@@ -286,6 +286,9 @@ couldn’t be read. a review is `{ "state", "user", "comment" }`, where `state`
 is `approved`, `rejected`, or `pending`. `inactive` means a later deployment
 to the same environment superseded this one, not that it failed.
 
+a deployment also has a statement with the aspect `commit`, as a release does,
+without a `tag`.
+
 a deployment’s `events` statement has `deployed`, at `created_at` by its
 creator, and one `approval` per approved review, by its reviewer and without
 a time. when the reviews aren’t known, `unread` says why for `approval`.
