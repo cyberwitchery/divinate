@@ -282,6 +282,28 @@ fn azure_devops_does_not_say_who_is_a_person() {
 }
 
 #[test]
+fn no_request_is_built_from_a_repository_id_that_is_not_a_uuid() {
+    let id = "../other?x=";
+    let responses = project(3)
+        .into_iter()
+        .map(|(url, (status, body))| (url, (status, body.replace(REPOSITORY_ID, id))))
+        .collect::<Responses>();
+    let asked = std::cell::RefCell::new(Vec::new());
+    common::collect(
+        "azure:example/platform",
+        "2026-01-01T00:00:00Z",
+        NOW,
+        |url| {
+            asked.borrow_mut().push(url.to_owned());
+            common::answer(responses.get(url), url)
+        },
+    );
+    let asked = asked.into_inner();
+    assert!(asked.iter().any(|url| url.contains("/git/pullrequests?")));
+    assert!(asked.iter().all(|url| !url.contains("other")), "{asked:#?}");
+}
+
+#[test]
 fn what_could_not_be_read_leaves_the_steps_unknown() {
     let denied = (
         401,

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::{Measured, Report, Row, Strength, When};
+use crate::terminal::line;
 
 const LABELS: [&str; 5] = ["kept", "broken", "pending", "cannot tell", "n/a"];
 
@@ -70,34 +71,7 @@ pub fn render(report: &Report) -> String {
         table(&mut out, "branch", &report.rules, &report.branches);
     }
     together(&mut out, report);
-    let mut reasons = String::new();
-    for (columns, rows) in [
-        (&report.steps, &report.rows),
-        (&report.rules, &report.branches),
-    ] {
-        for row in rows {
-            for (column, outcome) in columns.iter().zip(&row.outcomes) {
-                if let Some(detail) = outcome.detail() {
-                    let _ = writeln!(
-                        reasons,
-                        "  {} · {column}: {}, {detail}",
-                        row.item,
-                        outcome.label()
-                    );
-                }
-            }
-        }
-    }
-    for found in &report.overall {
-        if let Some(detail) = found.outcome.detail() {
-            let _ = writeln!(
-                reasons,
-                "  {}: {}, {detail}",
-                found.name,
-                found.outcome.label()
-            );
-        }
-    }
+    let reasons = reasons(report);
     if !reasons.is_empty() {
         let _ = write!(out, "\nnot kept\n{reasons}");
     }
@@ -112,6 +86,41 @@ pub fn render(report: &Report) -> String {
         let _ = writeln!(out, "\npacks: {}", report.packs.join(", "));
     }
     out
+}
+
+/// why each outcome that is not kept is what it is, one to a line.
+fn reasons(report: &Report) -> String {
+    let mut reasons = String::new();
+    for (columns, rows) in [
+        (&report.steps, &report.rows),
+        (&report.rules, &report.branches),
+    ] {
+        for row in rows {
+            for (column, outcome) in columns.iter().zip(&row.outcomes) {
+                if let Some(detail) = outcome.detail() {
+                    let _ = writeln!(
+                        reasons,
+                        "  {} · {column}: {}, {}",
+                        line(&row.item),
+                        outcome.label(),
+                        line(detail)
+                    );
+                }
+            }
+        }
+    }
+    for found in &report.overall {
+        if let Some(detail) = found.outcome.detail() {
+            let _ = writeln!(
+                reasons,
+                "  {}: {}, {}",
+                found.name,
+                found.outcome.label(),
+                line(detail)
+            );
+        }
+    }
+    reasons
 }
 
 /// what the selected items show together: outcomes, then numbers.
@@ -163,7 +172,7 @@ fn table(out: &mut String, what: &str, columns: &[String], rows: &[Row]) {
     }
     let first = rows
         .iter()
-        .map(|row| row.item.len())
+        .map(|row| line(&row.item).len())
         .max()
         .unwrap_or(0)
         .max(what.len());
@@ -177,7 +186,7 @@ fn table(out: &mut String, what: &str, columns: &[String], rows: &[Row]) {
     }
     out.push('\n');
     for row in rows {
-        let _ = write!(out, "{:<first$}", row.item);
+        let _ = write!(out, "{:<first$}", line(&row.item));
         for (outcome, width) in row.outcomes.iter().zip(&widths) {
             let _ = write!(out, "  {:<width$}", outcome.label());
         }

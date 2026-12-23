@@ -2841,7 +2841,7 @@ fn a_pack_can_be_a_source_whose_readings_are_kept_and_verified() {
     let (ok, verified) = run(&["verify"]);
     assert!(ok, "{verified}");
     assert!(verified
-        .contains("derived by the pack sample 0.1.0, which is not configured here; bytes checked"));
+        .contains("derived by the pack sample 0.1.0, which is not in a configuration given with --config; bytes checked"));
 
     // a pack that hands back the credential it was given has nothing kept.
     let (ok, refused) = run(&["--config", config, "collect", "trusted:thing"]);
@@ -2853,6 +2853,98 @@ fn a_pack_can_be_a_source_whose_readings_are_kept_and_verified() {
     // a scope that names neither a source nor a pack is refused as before.
     let (ok, unknown) = run(&["--config", config, "collect", "nothing:thing"]);
     assert!(!ok && unknown.contains("a scope is one of"), "{unknown}");
+}
+
+/// run the divinate binary in a directory, with no configuration given.
+#[cfg(unix)]
+fn in_directory(directory: &std::path::Path, arguments: &[&str]) -> (bool, String) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_divinate"))
+        .current_dir(directory)
+        .args(arguments)
+        .env("DIVINATE_TEST_SECRET", "a-secret-value")
+        .output()
+        .unwrap();
+    let mut printed = String::from_utf8(output.stdout).unwrap();
+    printed.push_str(&String::from_utf8(output.stderr).unwrap());
+    (output.status.success(), printed)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pack_from_the_current_directory_is_announced_and_never_run_by_verify() {
+    let (directory, _) = configured();
+    let (ok, collected) = in_directory(directory.path(), &["collect", "sample:thing"]);
+    assert!(ok, "{collected}");
+    assert_eq!(collected.matches("running the pack").count(), 1);
+    assert!(
+        collected.contains("divinate.yaml in the current directory: ")
+            && collected.contains("/pack.sh"),
+        "{collected}"
+    );
+    let (_, trusted) = in_directory(directory.path(), &["pack", "trusted"]);
+    assert!(
+        trusted.contains(", given DIVINATE_TEST_SECRET\n"),
+        "{trusted}"
+    );
+
+    // whoever wrote the record chose the name of the pack.
+    fs::write(
+        directory.path().join("pack.sh"),
+        "#!/bin/sh\ntouch \"$PWD/ran\"\n",
+    )
+    .unwrap();
+    let (ok, verified) = in_directory(directory.path(), &["verify"]);
+    assert!(ok, "{verified}");
+    assert!(verified.contains("statements not recomputed"), "{verified}");
+    assert!(!directory.path().join("ran").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pack_cannot_take_the_name_of_a_source() {
+    let (directory, config) = configured();
+    for name in ["github", "gitlab", "azure"] {
+        fs::write(
+            &config,
+            format!(
+                "packs:\n  {name}:\n    command: ./pack.sh\n    env:\n      PACK_NAME: {name}\n"
+            ),
+        )
+        .unwrap();
+        let scope = format!("{name}:example/service");
+        let (ok, refused) = in_directory(directory.path(), &["collect", &scope]);
+        assert!(
+            !ok && refused.contains("is a source of divinate"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn text_from_the_platform_cannot_steer_the_terminal() {
+    let (mut collection, transcripts) = collect(&repository(3));
+    let state = tempfile::tempdir().unwrap();
+    for entity in &mut collection.contents.derived.entities {
+        entity.name.push_str("\u{1b}[2J\u{202e}\nforged");
+    }
+    collection.id = divinate::content_id("col", &collection.contents).unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    let file = state.path().join("definition.yaml");
+    fs::write(&file, DEFINITION).unwrap();
+    for arguments in [
+        &["show"][..],
+        &["ledger"],
+        &["check", file.to_str().unwrap()],
+        &["check", file.to_str().unwrap(), "--json"],
+    ] {
+        let (ok, printed) = divinate(state.path(), arguments);
+        assert!(ok, "{printed}");
+        assert!(printed.contains("forged"), "{arguments:?} {printed}");
+        assert!(
+            !printed.contains(['\u{1b}', '\u{202e}']) && !printed.contains("\nforged"),
+            "{arguments:?} {printed}"
+        );
+    }
 }
 
 /// run the divinate binary on a state directory and return what it printed.

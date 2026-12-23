@@ -20,7 +20,13 @@ packs:
     command: ./divinate-pack-checklist
 ```
 
-the name under `packs` is how definitions and commands refer to the pack.
+when the file comes from the current directory, divinate says on stderr which
+program it is about to run and which of your variables it hands over. have a look
+at the `divinate.yaml` of a repository that isn’t yours before you run divinate
+in it, see [security](security.md#packs).
+
+the name under `packs` is how definitions and commands refer to the pack. it
+can’t be `github`, `gitlab`, or `azure`, since those are sources of divinate.
 these are the keys of an entry:
 
 | key | meaning |
@@ -183,12 +189,12 @@ of notice (`unmaintained`). `items.label` selects by it.
 a source pack makes its own requests, and hands divinate every response it
 got. divinate stores them the same way it stores its own, so `verify` covers
 them. `verify` also asks the pack to work out the collection again from the
-stored responses, as long as the same version of the pack is configured. on a
-machine without the pack, `verify` still checks the files and says which pack
-it would need for the rest:
+stored responses, when you pass a configuration that has the same version of the
+pack (`divinate --config divinate.yaml verify`). without one, `verify` still
+checks the files and says which pack it would need for the rest:
 
 ```
-col_…: derived by the pack osv 0.1.0, which is not configured here; bytes checked, statements not recomputed
+col_…: derived by the pack osv 0.1.0, which is not in a configuration given with --config; bytes checked, statements not recomputed
 ```
 
 ## writing a pack

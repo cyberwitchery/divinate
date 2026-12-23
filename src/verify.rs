@@ -93,7 +93,7 @@ fn verify_collection(
             report.not_recomputed.push((
                 collection.id.clone(),
                 format!(
-                    "derived by the pack {} {}, which is not configured here",
+                    "derived by the pack {} {}, which is not in a configuration given with --config",
                     stamp.name, stamp.version
                 ),
             ));

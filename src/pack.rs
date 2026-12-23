@@ -11,7 +11,8 @@
 
 pub mod source;
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -101,6 +102,10 @@ pub struct Configured {
     home: PathBuf,
     /// where the configuration was looked for, for a message.
     origin: PathBuf,
+    /// whether the user named the file, instead of divinate finding it.
+    named: bool,
+    /// the packs of a file divinate found that were announced already.
+    announced: RefCell<BTreeSet<String>>,
 }
 
 impl Configured {
@@ -110,7 +115,7 @@ impl Configured {
     /// # Errors
     ///
     /// returns an error when a file was given and cannot be read, or the
-    /// file is not a configuration.
+    /// file is not a configuration, or a pack has the name of a source.
     pub fn load(given: Option<&Path>) -> Result<Self> {
         let origin = given.map_or_else(|| PathBuf::from("divinate.yaml"), Path::to_path_buf);
         let home = origin
@@ -137,6 +142,17 @@ impl Configured {
                 source: Box::new(source),
             })?
         };
+        // such a pack would be asked in place of the source.
+        if let Some(source) = crate::source::all()
+            .iter()
+            .find(|source| config.packs.contains_key(source.name()))
+        {
+            return Err(Error::Pack(format!(
+                "{} calls a pack {:?}, which is a source of divinate; give the pack another name",
+                origin.display(),
+                source.name()
+            )));
+        }
         // a pack is started in a directory of its own, so where it lives
         // must not depend on where divinate was started.
         let home = std::path::absolute(&home).map_err(|source| Error::Io {
@@ -147,7 +163,37 @@ impl Configured {
             config,
             home,
             origin,
+            named: given.is_some(),
+            announced: RefCell::default(),
         })
+    }
+
+    /// whether the user named the configuration file, instead of divinate
+    /// finding it in the current directory.
+    #[must_use]
+    pub fn named(&self) -> bool {
+        self.named
+    }
+
+    /// say once which program is about to run, when it comes from a file the
+    /// user did not name.
+    fn announce(&self, pack: &str, program: &Path, entry: &Entry) {
+        if self.named || !self.announced.borrow_mut().insert(pack.to_owned()) {
+            return;
+        }
+        let given = if entry.inherit.is_empty() {
+            String::new()
+        } else {
+            format!(", given {}", entry.inherit.join(", "))
+        };
+        eprintln!(
+            "{}",
+            crate::terminal::line(&format!(
+                "running the pack {pack:?} from {} in the current directory: {}{given}",
+                self.origin.display(),
+                program.display()
+            ))
+        );
     }
 
     /// whether a pack of this name is configured.
@@ -175,6 +221,7 @@ impl Packs for Configured {
         } else {
             PathBuf::from(&entry.command)
         };
+        self.announce(pack, &program, entry);
         let mut command = Command::new(&program);
         command
             .args(&entry.args)
