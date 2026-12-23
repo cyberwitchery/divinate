@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
@@ -209,7 +210,7 @@ def collect(request):
                 readings.append(asked)
                 ids |= found
     for vulnerability in sorted(ids):
-        url = f"{OSV}/vulns/{vulnerability}"
+        url = f"{OSV}/vulns/{urllib.parse.quote(vulnerability, safe='')}"
         status, headers, body, _ = send("GET", url)
         readings.append(reading(VULNERABILITY, subject, {"id": vulnerability}, [exchange("GET", url, status, headers, body)], ending(status, body)))
     return {"readings": readings}

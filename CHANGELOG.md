@@ -26,7 +26,8 @@ no verdicts.
   source response as a transcript addressed by its digest
 - `collect`, `show`, and `ledger` to add to the record and read it
 - `verify` to check the record offline: digests, and every statement derived
-  again from the transcripts
+  again from the transcripts. a pack is asked again only when its configuration
+  is given with `--config`
 - `check` to read a collection against a process definition: steps on work
   items, rules on branches, summaries across collections and scopes, and json
   output

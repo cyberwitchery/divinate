@@ -69,6 +69,15 @@ a [pack](packs.md) is a program on your machine that divinate starts when a
 definition or a scope names it. it runs with your user’s rights, like any
 other program you install, so only configure packs from people you trust.
 
+which program a pack is, and which of your variables it gets, is written in
+`divinate.yaml`, and divinate reads that file from the directory you run it in.
+a repository you cloned can bring its own. so if you run divinate in a directory
+you don’t trust, read its `divinate.yaml` first, or pass your own with
+`--config`. divinate prints the program and the variables on stderr before it
+runs a pack from a file you didn’t name. `verify` never runs a pack from such a
+file, because there the record decides which pack is asked, and the record may
+come from the same place.
+
 divinate limits what it hands to a pack. a pack is started with an almost
 empty environment. it gets a token only when you list the variable under
 `inherit` in `divinate.yaml`, so you decide per pack which of your tokens it

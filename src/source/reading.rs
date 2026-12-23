@@ -406,8 +406,10 @@ pub(crate) fn diagnostic(status: u16, body: &str) -> String {
     sanitize(&format!("HTTP {status}: {message}"))
 }
 
+/// the start of a message, on one line and without control characters.
 pub(crate) fn sanitize(value: &str) -> String {
-    value.trim().chars().take(500).collect()
+    let start = value.trim().chars().take(500).collect::<String>();
+    crate::terminal::line(&start)
 }
 
 pub(crate) fn next_link(headers: &BTreeMap<String, String>) -> Option<String> {
@@ -547,6 +549,15 @@ mod tests {
     #[test]
     fn a_branch_name_is_encoded_as_one_path_segment() {
         assert_eq!(percent_encode("release/1.x"), "release%2F1.x");
+    }
+
+    #[test]
+    fn an_error_message_is_kept_on_one_line_without_control_characters() {
+        let body = r#"{"message":"\u001b[2J\u009b1mlooks\nfine \u202e"}"#;
+        assert_eq!(
+            diagnostic(500, body),
+            r"HTTP 500: \u{1b}[2J\u{9b}1mlooks\nfine \u{202e}"
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use crate::facts::summary;
 use crate::model::{aspect_rank, Class, Entity, Reading, Statement};
 use crate::record::Collection;
+use crate::terminal::line;
 
 const RECORDED: char = '■';
 const CHANGED: char = '▣';
@@ -57,7 +58,7 @@ pub fn ledger(collections: &[Collection], last: usize) -> String {
     let mut names = BTreeMap::new();
     for collection in shown {
         for entity in scopes(collection) {
-            names.insert(entity.uid.as_str(), entity.name.as_str());
+            names.insert(entity.uid.as_str(), line(&entity.name));
         }
     }
     let rows = shown
@@ -66,7 +67,7 @@ pub fn ledger(collections: &[Collection], last: usize) -> String {
         .filter_map(|statement| {
             let about = statement.about.as_str();
             let aspect = statement.aspect.as_str();
-            Some((*names.get(about)?, about, aspect_rank(aspect), aspect))
+            Some((names.get(about)?, about, aspect_rank(aspect), aspect))
         })
         .collect::<BTreeSet<_>>();
     let labels = column_labels(shown);
@@ -160,7 +161,7 @@ pub fn show(collection: &Collection, previous: Option<&Collection>) -> String {
             continue;
         }
         if statement.about != current {
-            let _ = write!(out, "\n{}\n", contents.derived.name(&statement.about));
+            let _ = write!(out, "\n{}\n", line(contents.derived.name(&statement.about)));
             current = &statement.about;
         }
         let _ = writeln!(
@@ -168,10 +169,10 @@ pub fn show(collection: &Collection, previous: Option<&Collection>) -> String {
             "  {} {:<width$}  {}",
             mark(statement, previous),
             statement.aspect,
-            summary(statement)
+            line(&summary(statement))
         );
         if let Some(note) = &statement.note {
-            let _ = writeln!(out, "    {:<width$}  note: {note}", "");
+            let _ = writeln!(out, "    {:<width$}  note: {}", "", line(note));
         }
     }
     let _ = write!(out, "\n{LEGEND}\n");

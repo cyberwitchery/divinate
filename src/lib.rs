@@ -15,6 +15,7 @@ pub mod pack;
 pub mod process;
 pub mod record;
 pub mod source;
+pub mod terminal;
 pub mod transcript;
 pub mod verify;
 

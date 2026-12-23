@@ -1,15 +1,16 @@
 //! the divinate command line.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
 use divinate::error::{Error, Result};
-use divinate::pack::{self, Configured};
+use divinate::pack::{self, Configured, NoPacks, Packs};
 use divinate::record::Collection;
 use divinate::source::{self, Period, Roots};
-use divinate::{format_time, ledger, parse_time, process, record, timestamp, verify};
+use divinate::{format_time, ledger, parse_time, process, record, terminal, timestamp, verify};
 
 #[derive(Parser)]
 #[command(
@@ -112,7 +113,7 @@ fn main() -> ExitCode {
     match Configured::load(cli.config.as_deref()).and_then(|packs| run(cli.command, &packs)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error}");
+            eprintln!("error: {}", terminal::text(&error.to_string()));
             ExitCode::FAILURE
         }
     }
@@ -174,17 +175,25 @@ fn run(command: Command, packs: &Configured) -> Result<()> {
                 .into_iter()
                 .map(|position| all[position].clone())
                 .collect::<Vec<_>>();
-            print!("{}", ledger::ledger(&collections, last));
+            print!("{}", terminal::text(&ledger::ledger(&collections, last)));
             Ok(())
         }
         Command::Verify { state } => {
+            // the record names the packs to ask, so they are only taken from
+            // a configuration the user names, not from whatever file lies in
+            // the directory a record came in.
+            let packs: &dyn Packs = if packs.named() { packs } else { &NoPacks };
             let report = verify::verify_with(&state, packs)?;
             println!(
                 "verified {} collections and {} transcripts",
                 report.collections, report.transcripts
             );
             for (id, why) in &report.not_recomputed {
-                println!("{id}: {why}; bytes checked, statements not recomputed");
+                println!(
+                    "{}: {}; bytes checked, statements not recomputed",
+                    terminal::line(id),
+                    terminal::line(why)
+                );
             }
             Ok(())
         }
@@ -194,21 +203,23 @@ fn run(command: Command, packs: &Configured) -> Result<()> {
 /// print what a configured pack offers.
 fn offered(name: &str, packs: &Configured) -> Result<()> {
     let found = pack::describe(packs, name)?;
-    println!("{} {}", found.name, found.version);
+    let mut out = format!("{} {}\n", found.name, found.version);
     if !found.description.is_empty() {
-        println!("{}", found.description);
+        let _ = writeln!(out, "{}", found.description);
     }
     if let Some(collects) = &found.collects {
-        println!(
+        let _ = writeln!(
+            out,
             "\ncollects\n  {}  {}",
             collects.scopes, collects.description
         );
     }
     if !found.checks.is_empty() {
-        println!("\nchecks");
+        let _ = writeln!(out, "\nchecks");
     }
     for check in &found.checks {
-        println!(
+        let _ = writeln!(
+            out,
             "  {}/{}  for {}. {}",
             found.name,
             check.name,
@@ -217,11 +228,16 @@ fn offered(name: &str, packs: &Configured) -> Result<()> {
         );
     }
     if !found.processes.is_empty() {
-        println!("\nprocess definitions");
+        let _ = writeln!(out, "\nprocess definitions");
     }
     for process in &found.processes {
-        println!("  {}:{}  {}", found.name, process.name, process.description);
+        let _ = writeln!(
+            out,
+            "  {}:{}  {}",
+            found.name, process.name, process.description
+        );
     }
+    print!("{}", terminal::text(&out));
     Ok(())
 }
 
@@ -261,9 +277,9 @@ fn check(
                 if number > 0 {
                     println!();
                 }
-                print!("{}", process::render(report));
+                print!("{}", terminal::text(&process::render(report)));
             }
-            print!("{}", process::coverage(&reports));
+            print!("{}", terminal::text(&process::coverage(&reports)));
         }
         return Ok(());
     };
@@ -286,7 +302,7 @@ fn check(
             if number > 0 {
                 println!();
             }
-            print!("{}", process::summary(reports));
+            print!("{}", terminal::text(&process::summary(reports)));
         }
     }
     Ok(())
@@ -329,7 +345,9 @@ fn definitions_from(argument: &str, packs: &Configured) -> Result<Vec<process::P
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
-    serde_json::to_string_pretty(value).map_err(Error::Serialize)
+    serde_json::to_string_pretty(value)
+        .map(|document| terminal::json(&document))
+        .map_err(Error::Serialize)
 }
 
 fn collect(
@@ -390,7 +408,7 @@ fn show(id: Option<&str>, state: &Path) -> Result<()> {
         .iter()
         .rev()
         .find(|earlier| earlier.contents.scope == collection.contents.scope);
-    print!("{}", ledger::show(collection, previous));
+    print!("{}", terminal::text(&ledger::show(collection, previous)));
     Ok(())
 }
 

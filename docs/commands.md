@@ -134,5 +134,7 @@ the first difference and tells you which file it is.
 
 a collection written by a different version of divinate may have been worked
 out differently. `verify` still checks its files and lists it as `derived by
-other rules`. the same goes for a collection that a pack read, when that pack
-isn’t configured where you run `verify`.
+other rules`. the same goes for a collection that a pack read. the name of that
+pack comes from the directory you are checking, so `verify` only runs packs from
+a configuration you name, as in `divinate --config divinate.yaml verify`. it
+doesn’t use a `divinate.yaml` it finds in the current directory.

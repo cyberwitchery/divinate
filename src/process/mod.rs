@@ -297,26 +297,55 @@ pub fn matches(pattern: &str, text: &str, separator: Option<char>) -> bool {
     glob(&pattern, &text, separator)
 }
 
+/// reads the pattern once, and keeps for each position in the text whether
+/// what was read so far can match the text before it.
 fn glob(pattern: &[char], text: &[char], separator: Option<char>) -> bool {
-    match pattern.split_first() {
-        None => text.is_empty(),
-        Some((&'*', rest)) => {
-            let deep = rest.first() == Some(&'*');
-            let rest = if deep { &rest[1..] } else { rest };
-            // `**/` also matches no directory at all.
-            if deep && rest.first() == separator.as_ref() && glob(&rest[1..], text, separator) {
-                return true;
-            }
-            (0..=text.len())
-                .take_while(|&taken| taken == 0 || deep || Some(text[taken - 1]) != separator)
-                .any(|taken| glob(rest, &text[taken..], separator))
+    let mut ends = vec![false; text.len() + 1];
+    ends[0] = true;
+    // where a match can end when it goes on with one character.
+    let one = |ends: &[bool], allowed: &dyn Fn(char) -> bool| {
+        std::iter::once(false)
+            .chain(text.iter().zip(ends).map(|(c, &end)| end && allowed(*c)))
+            .collect::<Vec<_>>()
+    };
+    // where it can end when it goes on with any run of characters.
+    let run = |ends: &mut [bool], allowed: &dyn Fn(char) -> bool| {
+        for (position, c) in text.iter().enumerate() {
+            ends[position + 1] |= ends[position] && allowed(*c);
         }
-        Some((&'?', rest)) => text
-            .split_first()
-            .is_some_and(|(first, text)| Some(*first) != separator && glob(rest, text, separator)),
-        Some((expected, rest)) => text
-            .split_first()
-            .is_some_and(|(first, text)| first == expected && glob(rest, text, separator)),
+    };
+    let crossable = |c: char| Some(c) != separator;
+    let mut rest = pattern;
+    loop {
+        rest = match rest {
+            [] => return ends[text.len()],
+            // `**/` also matches no directory at all.
+            ['*', '*', slash, rest @ ..] if Some(*slash) == separator => {
+                let none = ends.clone();
+                run(&mut ends, &|_| true);
+                ends = one(&ends, &|c| c == *slash);
+                for (end, none) in ends.iter_mut().zip(none) {
+                    *end |= none;
+                }
+                rest
+            }
+            ['*', '*', rest @ ..] => {
+                run(&mut ends, &|_| true);
+                rest
+            }
+            ['*', rest @ ..] => {
+                run(&mut ends, &crossable);
+                rest
+            }
+            ['?', rest @ ..] => {
+                ends = one(&ends, &crossable);
+                rest
+            }
+            [expected, rest @ ..] => {
+                ends = one(&ends, &|c| c == *expected);
+                rest
+            }
+        };
     }
 }
 
@@ -1017,6 +1046,78 @@ mod tests {
         assert!(!path("*.yml", "ci/build.yml"));
         assert!(path("ci/?uild.yml", "ci/build.yml"));
         assert!(!path("src", "src/main.rs"));
+    }
+
+    /// what a pattern means, written out by trying every split.
+    fn meaning(pattern: &[char], text: &[char], separator: Option<char>) -> bool {
+        match pattern {
+            [] => text.is_empty(),
+            ['*', '*', rest @ ..] => {
+                let directories = separator.is_some() && rest.first() == separator.as_ref();
+                (directories && meaning(&rest[1..], text, separator))
+                    || (0..=text.len()).any(|taken| meaning(rest, &text[taken..], separator))
+            }
+            ['*', rest @ ..] => (0..=text.len())
+                .take_while(|&taken| taken == 0 || Some(text[taken - 1]) != separator)
+                .any(|taken| meaning(rest, &text[taken..], separator)),
+            [expected, rest @ ..] => text.split_first().is_some_and(|(first, text)| {
+                let one = if *expected == '?' {
+                    Some(*first) != separator
+                } else {
+                    first == expected
+                };
+                one && meaning(rest, text, separator)
+            }),
+        }
+    }
+
+    /// every text of up to `length` of these characters.
+    fn texts(characters: &[char], length: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut last = all.clone();
+        for _ in 0..length {
+            last = last
+                .iter()
+                .flat_map(|text| characters.iter().map(move |c| format!("{text}{c}")))
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all
+    }
+
+    #[test]
+    fn a_match_is_what_trying_every_split_finds() {
+        let subjects = texts(&['a', 'b', '/'], 4);
+        for pattern in texts(&['a', '/', '*', '?'], 5) {
+            let characters = pattern.chars().collect::<Vec<_>>();
+            for text in &subjects {
+                let found = text.chars().collect::<Vec<_>>();
+                for separator in [None, Some('/')] {
+                    assert_eq!(
+                        matches(&pattern, text, separator),
+                        meaning(&characters, &found, separator),
+                        "{pattern} {text} {separator:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_pattern_with_many_stars_is_matched_in_reasonable_time() {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let label = "a".repeat(2_000);
+            let _ = done.send(matches(&"*a".repeat(20), &format!("{label}b"), None));
+        });
+        let found = wait.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(found, Ok(false));
+    }
+
+    #[test]
+    fn two_stars_at_the_end_match_anything_without_a_separator() {
+        assert!(matches("scan-**", "scan-image", None));
+        assert!(matches("**", "", None));
     }
 
     #[test]
