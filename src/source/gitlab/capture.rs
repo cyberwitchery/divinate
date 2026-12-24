@@ -48,6 +48,8 @@ pub const PIPELINES: &str = "gitlab/merge-request-pipelines/v1";
 pub const JOBS: &str = "gitlab/pipeline-jobs/v1";
 /// one commit gitlab made to run a merge request's pipelines on.
 pub const COMMIT: &str = "gitlab/commit/v1";
+/// the merged merge requests gitlab ties to one commit a push left on a branch.
+pub const COMMIT_MERGE_REQUESTS: &str = "gitlab/commit-merge-requests/v1";
 /// the files one merge request touches.
 pub const DIFFS: &str = "gitlab/merge-request-diffs/v1";
 /// every release of one project.
@@ -249,6 +251,14 @@ fn project(
         &parameters,
         format!("{base}/releases?per_page=100"),
     )?);
+    for sha in super::updates::untied(transcripts) {
+        transcripts.push(reader.read(
+            COMMIT_MERGE_REQUESTS,
+            &subject,
+            &[("sha", &sha)],
+            format!("{base}/repository/commits/{sha}/merge_requests?state=merged&per_page=100"),
+        )?);
+    }
     Ok(())
 }
 

@@ -54,7 +54,7 @@ pub(super) fn derive(branch: &Entity, transcripts: &[Transcript], work: &mut Wor
     let note = (reached(listing) > Some(time::Duration::days(365))).then(|| {
         "github reports one year of branch activity, so earlier updates are missing".into()
     });
-    work.updates(branch, happened, note, listing)
+    work.updates(branch, happened, note, &[listing])
 }
 
 /// derive every time someone went around the rules of one branch during the

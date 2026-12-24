@@ -75,7 +75,7 @@ fn project(approver: u64) -> Responses {
         (format!("{base}/issues/1/closed_by?per_page=100"), ok(format!("[{merge_request}]"))),
         (format!("{base}/merge_requests/2/notes?sort=asc&per_page=100"), ok("[]".to_owned())),
         (format!("{base}/merge_requests/2/resource_state_events?per_page=100"), ok(format!(
-            r#"[{{"id":21,"state":"merged","user":{},"created_at":"2026-03-19T12:00:00.000Z"}}]"#, user(2)
+            r#"[{{"id":21,"state":"merged","user":{},"created_at":"2026-03-19T12:00:00.000Z","source_commit":null,"source_merge_request_id":null}}]"#, user(2)
         ))),
         (format!("{base}/merge_requests?scope=all&state=merged&updated_after=2026-01-01T00%3A00%3A00Z&order_by=updated_at&sort=asc&per_page=100"), ok(format!("[{merge_request}]"))),
         (format!("{base}/merge_requests/2/pipelines?per_page=100"), ok(r#"[{"id":32,"sha":"3f467b9e7ed6241bf3052cdccd47f4c2aec6c924","ref":"fix","source":"schedule","status":"failed","created_at":"2026-03-19T09:40:00.000Z","updated_at":"2026-03-19T09:50:00.000Z"},{"id":31,"sha":"3f467b9e7ed6241bf3052cdccd47f4c2aec6c924","ref":"fix","source":"merge_request_event","status":"success","created_at":"2026-03-19T09:00:00.000Z","updated_at":"2026-03-19T09:30:00.000Z"},{"id":30,"sha":"1111111111111111111111111111111111111111","ref":"fix","status":"failed","created_at":"2026-03-18T09:00:00.000Z","updated_at":"2026-03-18T09:30:00.000Z"}]"#.to_owned())),
@@ -491,6 +491,334 @@ fn a_merge_train_that_squashes_counts_after_a_pipeline_on_the_newest_commit() {
         };
         assert!(reason.contains(&unknown), "{reason}");
     }
+}
+
+/// a merge commit, a squashed commit, one gitlab rebased, and one that belongs
+/// to no merge request.
+const MERGE: &str = "af56d96fdbd7c26e9fc94336b6f50dcc6ceff484";
+const SQUASH: &str = "974715247e974715247e974715247e974715247e";
+const REBASED: &str = "5547bf28fd5547bf28fd5547bf28fd5547bf28fd";
+const DIRECT: &str = "2adc745e20d7a07fb7f177853d3e78a95b007aef";
+/// when a merge request was merged, and when gitlab lists the push it made.
+const MERGED: &str = "2026-03-19T12:00:02.000Z";
+const PUSHED: &str = "2026-03-19T12:00:00.000Z";
+/// what the state events of a merge request say gitlab merged itself.
+const BY_GITLAB: &str = r#""source_commit":null,"source_merge_request_id":null"#;
+
+/// a merged merge request: its number, its branch, when it was merged, and its
+/// newest, merge, and squashed commits, empty where gitlab lists none.
+type Merge<'a> = (u64, &'a str, &'a str, [&'a str; 3]);
+/// a push to `main`: its number, when it was made, and the commit it ended on.
+type Push<'a> = (u64, &'a str, &'a str);
+
+/// the project with other merged merge requests, all opened before the period
+/// and merged by gitlab, and other pushes.
+fn updated(merges: &[Merge], pushes: &[Push]) -> Responses {
+    let base = format!("{API}/projects/7");
+    let mut responses = project(3);
+    let commit = |sha: &str| serde_json::json!((!sha.is_empty()).then_some(sha));
+    let mut listed = Vec::new();
+    for (number, branch, at, [newest, merge, squash]) in merges {
+        listed.push(format!(
+            r#"{{"id":{number}00,"iid":{number},"title":"c","state":"merged","author":{},"created_at":"2025-12-01T09:00:00.000Z","merged_at":"{at}","target_branch":"{branch}","sha":{},"merge_commit_sha":{},"squash_commit_sha":{}}}"#,
+            user(2), commit(newest), commit(merge), commit(squash)
+        ));
+        for (path, body) in [
+            ("notes?sort=asc&per_page=100", "[]"),
+            ("approvals", r#"{"approved_by":[]}"#),
+            ("pipelines?per_page=100", "[]"),
+            ("diffs?per_page=100", "[]"),
+        ] {
+            responses.insert(
+                format!("{base}/merge_requests/{number}/{path}"),
+                (200, body.to_owned()),
+            );
+        }
+        merged_by(&mut responses, *number, at, BY_GITLAB);
+    }
+    let pushes = pushes.iter().map(|(id, at, commit)| {
+        format!(
+            r#"{{"id":{id},"author":{},"created_at":"{at}","push_data":{{"action":"pushed","ref_type":"branch","ref":"main","commit_to":"{commit}"}}}}"#,
+            user(2)
+        )
+    });
+    let pushes = pushes.collect::<Vec<_>>().join(",");
+    for (url, (_, body)) in &mut responses {
+        if url.contains("/merge_requests?scope=all&state=merged") {
+            *body = format!("[{}]", listed.join(","));
+        } else if url.contains("/merge_requests?scope=all&state=all") {
+            *body = "[]".into();
+        } else if url.contains("/events?action=pushed") {
+            *body = format!("[{pushes}]");
+        }
+    }
+    responses
+}
+
+fn state_events(number: u64) -> String {
+    format!("{API}/projects/7/merge_requests/{number}/resource_state_events?per_page=100")
+}
+
+/// what the state event of a merge says of its source, after one from before
+/// gitlab named any.
+fn merged_by(responses: &mut Responses, number: u64, at: &str, source: &str) {
+    let events = format!(
+        r#"[{{"id":{number}0,"state":"reopened","user":{by},"created_at":"2024-01-02T09:00:00.000Z",{BY_GITLAB}}},{{"id":{number}1,"state":"merged","user":{by},"created_at":"{at}",{source}}}]"#,
+        by = user(2)
+    );
+    responses.insert(state_events(number), (200, events));
+}
+
+/// where gitlab says which merged merge requests a commit belongs to.
+fn belongs(commit: &str) -> String {
+    let commit = format!("{API}/projects/7/repository/commits/{commit}");
+    format!("{commit}/merge_requests?state=merged&per_page=100")
+}
+
+fn tied(numbers: &[u64]) -> (u16, String) {
+    let named = numbers
+        .iter()
+        .map(|number| format!(r#"{{"id":{number}00}}"#));
+    (200, format!("[{}]", named.collect::<Vec<_>>().join(",")))
+}
+
+fn forbidden() -> (u16, String) {
+    (403, r#"{"message":"403 Forbidden"}"#.to_owned())
+}
+
+/// what [`direct`] says when it is not known who made the one merge.
+fn unknown(reason: &str) -> (Vec<u64>, Outcome) {
+    let what = "whether gitlab or a push by hand made 1 of its merges";
+    let note = format!("it is not known {what} ({reason})");
+    (vec![], Outcome::CannotTell(note))
+}
+
+/// the pushes to a branch the record calls direct, and what a rule against them
+/// answers. the collection is also stored and derived again.
+fn direct(responses: &Responses, branch: &str) -> (Vec<u64>, Outcome) {
+    let (collection, transcripts) = collect(responses);
+    let directory = tempfile::tempdir().unwrap();
+    record::store(directory.path(), &collection, &transcripts).unwrap();
+    verify::verify(directory.path()).unwrap();
+    let derived = &collection.contents.derived;
+    let name = format!("gitlab:example/platform/service@{branch}");
+    let of = &derived.named(&name).unwrap().uid;
+    let pushes = derived
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == "push" && entity.parent.as_deref() == Some(of))
+        .map(|entity| entity.uid.rsplit('/').next().unwrap().parse().unwrap())
+        .collect();
+    let definition = "process: p\nbranches:\n  - name: reviewed\n    without: push\n";
+    let definition = process::parse(definition, std::path::Path::new("inline")).unwrap();
+    let report = process::check(&definition, &collection, &[]).unwrap();
+    let row = report.branches.into_iter().find(|row| row.item == name);
+    (pushes, row.unwrap().outcomes.remove(0))
+}
+
+#[test]
+fn a_push_is_a_merge_when_gitlab_left_the_commit_of_one_with_it() {
+    for (left, commits, commits_tell) in [
+        (MERGE, [HEAD, MERGE, ""], false),
+        (MERGE, [HEAD, MERGE, SQUASH], true),
+        (SQUASH, [HEAD, "", SQUASH], true),
+        (HEAD, [HEAD, "", ""], true),
+    ] {
+        let merge = [(3, "main", MERGED, commits)];
+        let (pushes, outcome) = direct(&updated(&merge, &[(41, PUSHED, left)]), "main");
+        assert_eq!((pushes, outcome), (vec![], Outcome::Kept), "{commits:?}");
+        // it accounts for one push. a later one went back to its commit, and
+        // the last one came after the period.
+        let twice = [
+            (41, PUSHED, left),
+            (42, "2026-03-19T12:30:00.000Z", left),
+            (43, "2026-03-27T09:00:00.000Z", DIRECT),
+        ];
+        let (pushes, outcome) = direct(&updated(&merge, &twice), "main");
+        assert_eq!((pushes, outcome.label()), (vec![42], "broken"));
+        // only a merge commit needs the state events.
+        let mut denied = updated(&merge, &[(41, PUSHED, left)]);
+        denied.insert(state_events(3), forbidden());
+        let told = if commits_tell {
+            (vec![], Outcome::Kept)
+        } else {
+            unknown("permission denied: HTTP 403: 403 Forbidden")
+        };
+        assert_eq!(direct(&denied, "main"), told, "{commits:?}");
+    }
+}
+
+#[test]
+fn a_push_that_only_ends_on_the_commit_of_a_merge_is_direct() {
+    let by_hand = [HEAD, HEAD, ""];
+    let merge_commit = [HEAD, MERGE, ""];
+    let long_ago = "2025-11-03T10:00:00.000Z";
+    for (what, merge, left) in [
+        (
+            "the commits, pushed by hand",
+            (3, "main", MERGED, by_hand),
+            HEAD,
+        ),
+        (
+            "into another branch",
+            (3, "develop", MERGED, merge_commit),
+            MERGE,
+        ),
+        (
+            "back to an old merge",
+            (3, "main", long_ago, merge_commit),
+            MERGE,
+        ),
+        (
+            "the head of a squashed one",
+            (3, "main", MERGED, [HEAD, "", SQUASH]),
+            HEAD,
+        ),
+        ("nothing merged", (3, "main", MERGED, merge_commit), DIRECT),
+    ] {
+        let (pushes, outcome) = direct(&updated(&[merge], &[(41, PUSHED, left)]), "main");
+        assert_eq!((pushes, outcome.label()), (vec![41], "broken"), "{what}");
+    }
+}
+
+#[test]
+fn the_state_events_say_who_made_a_merge_commit() {
+    let merge = (3, "main", MERGED, [HEAD, MERGE, ""]);
+    let push = (41, PUSHED, MERGE);
+    let merged = updated(&[merge], &[push]);
+    let said = |at: &str, source: &str| {
+        let mut responses = merged.clone();
+        merged_by(&mut responses, 3, at, source);
+        direct(&responses, "main")
+    };
+    let by_push = format!(r#""source_commit":"{MERGE}","source_merge_request_id":null"#);
+    assert_eq!(said(MERGED, &by_push).1.label(), "broken");
+    let unsaid = "gitlab does not say what merged its merge request";
+    let commit_only = r#""source_commit":null"#;
+    assert_eq!(said(MERGED, commit_only), unknown(unsaid));
+    // gitlab did not name sources yet.
+    let earlier = "2024-04-17T12:00:00.000Z";
+    assert_eq!(said(earlier, BY_GITLAB), unknown(unsaid));
+
+    // gitlab merged 4, which held the commits of 3, into this branch or another.
+    for (branch, answer) in [("main", "kept"), ("develop", "broken")] {
+        let holds = (4, branch, MERGED, [EARLIER, MERGE, ""]);
+        let mut stacked = updated(&[merge, holds], &[push]);
+        let by_merge = r#""source_commit":null,"source_merge_request_id":400"#;
+        merged_by(&mut stacked, 3, MERGED, by_merge);
+        assert_eq!(direct(&stacked, "main").1.label(), answer, "{branch}");
+    }
+
+    // the period ends between the push and the merge.
+    let late = (3, "main", "2026-03-27T00:00:01.000Z", [HEAD, MERGE, ""]);
+    let late = updated(&[late], &[(41, "2026-03-26T23:59:59.000Z", MERGE)]);
+    let unread = "the state events of its merge request were not read";
+    assert_eq!(direct(&late, "main"), unknown(unread));
+
+    // a push that is known to be direct breaks the rule all the same.
+    let mut denied = updated(&[merge], &[push, (42, PUSHED, DIRECT)]);
+    denied.insert(state_events(3), forbidden());
+    let (pushes, outcome) = direct(&denied, "main");
+    assert_eq!((pushes, outcome.label()), (vec![42], "broken"));
+}
+
+#[test]
+fn gitlab_says_which_merge_request_a_rebased_commit_belongs_to() {
+    let rebased = (3, "main", MERGED, [HEAD, "", ""]);
+    let alone = updated(&[rebased], &[(41, PUSHED, REBASED)]);
+    let answered = |answer: (u16, String)| {
+        let mut responses = alone.clone();
+        responses.insert(belongs(REBASED), answer);
+        direct(&responses, "main")
+    };
+    assert_eq!(answered(tied(&[3])), (vec![], Outcome::Kept));
+    for other in [tied(&[]), tied(&[5])] {
+        let (pushes, outcome) = answered(other);
+        assert_eq!((pushes, outcome.label()), (vec![41], "broken"));
+    }
+    let gone = (404, r#"{"message":"404 Commit Not Found"}"#.to_owned());
+    let reason = "not found, or not visible to this credential: HTTP 404: 404 Commit Not Found";
+    assert_eq!(answered(gone), unknown(reason));
+    let reason = "permission denied: HTTP 403: 403 Forbidden";
+    assert_eq!(answered(forbidden()), unknown(reason));
+    // only a commit goes into a request.
+    let odd = updated(&[rebased], &[(41, PUSHED, "../3")]);
+    let reason = "gitlab was not asked which merge request it belongs to";
+    assert_eq!(direct(&odd, "main"), unknown(reason));
+}
+
+#[test]
+fn one_rebased_merge_accounts_for_the_push_nearest_to_it() {
+    let rebased = (3, "main", MERGED, [HEAD, "", ""]);
+    // a merge train merges one after another.
+    let train = [rebased, (4, "main", MERGED, [EARLIER, "", ""])];
+    let mut train = updated(&train, &[(41, PUSHED, REBASED), (42, PUSHED, SQUASH)]);
+    train.insert(belongs(REBASED), tied(&[3]));
+    train.insert(belongs(SQUASH), tied(&[4]));
+    assert_eq!(direct(&train, "main"), (vec![], Outcome::Kept));
+    // one of its commits was pushed by hand before: days, or minutes, or
+    // minutes before the period ends.
+    let late = "2026-03-27T00:05:00.000Z";
+    for (merged, by_hand, pushed) in [
+        (MERGED, "2026-03-10T12:00:00.000Z", PUSHED),
+        (MERGED, "2026-03-19T11:50:00.000Z", PUSHED),
+        (late, "2026-03-26T23:55:00.000Z", late),
+    ] {
+        let merge = (3, "main", merged, [HEAD, "", ""]);
+        let pushes = [(41, by_hand, EARLIER), (42, pushed, REBASED)];
+        let mut responses = updated(&[merge], &pushes);
+        for commit in [EARLIER, REBASED] {
+            responses.insert(belongs(commit), tied(&[3]));
+        }
+        let (pushes, outcome) = direct(&responses, "main");
+        assert_eq!((pushes, outcome.label()), (vec![41], "broken"));
+    }
+}
+
+#[test]
+fn the_updates_cite_what_told_a_merge_from_a_push() {
+    // beside the lists: nothing, the state events, or the lookup of the commit.
+    for (left, commits, cited) in [
+        (HEAD, [HEAD, "", ""], 2),
+        (MERGE, [HEAD, MERGE, ""], 3),
+        (REBASED, [HEAD, "", ""], 3),
+    ] {
+        let mut responses = updated(&[(3, "main", MERGED, commits)], &[(41, PUSHED, left)]);
+        responses.insert(belongs(REBASED), tied(&[3]));
+        let (collection, _) = collect(&responses);
+        let main = "gitlab:example/platform/service@main";
+        let updates = collection.statement_about(main, aspect::UPDATES).unwrap();
+        assert_eq!(updates.transcripts.len(), cited, "{left}");
+    }
+}
+
+#[test]
+fn updates_need_the_whole_list_of_merges() {
+    let mut responses = updated(&[], &[(41, PUSHED, DIRECT)]);
+    for (url, answer) in &mut responses {
+        if url.contains("state=merged") {
+            *answer = forbidden();
+        }
+    }
+    let reason = "its updates could not be read (permission denied: HTTP 403: 403 Forbidden)";
+    assert_eq!(
+        direct(&responses, "main"),
+        (vec![], Outcome::CannotTell(reason.into()))
+    );
+}
+
+#[test]
+fn another_branch_is_held_against_what_went_into_it() {
+    let merge = (3, "release@2", MERGED, [HEAD, "", ""]);
+    let mut responses = updated(&[merge], &[(41, PUSHED, REBASED), (42, PUSHED, DIRECT)]);
+    for (url, (_, body)) in &mut responses {
+        if url.contains("/events?action=pushed") {
+            *body = body.replace(r#""ref":"main""#, r#""ref":"release@2""#);
+        }
+    }
+    responses.insert(belongs(REBASED), tied(&[3]));
+    responses.insert(belongs(DIRECT), tied(&[]));
+    assert_eq!(direct(&responses, "release@2").0, [42]);
 }
 
 #[test]

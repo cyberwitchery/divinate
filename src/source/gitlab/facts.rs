@@ -151,7 +151,7 @@ fn derive_project(about: &Transcript, transcripts: &[Transcript]) -> Result<Deri
     )?;
     super::work::releases(&entity, id, transcripts, &mut work)?;
     for branch in &branches {
-        super::work::updates(branch, transcripts, &mut work)?;
+        super::updates::derive(branch, transcripts, &mut work)?;
     }
     work.finish();
     derived.entities.push(entity);

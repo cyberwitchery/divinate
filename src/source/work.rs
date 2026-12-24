@@ -604,16 +604,16 @@ impl<'a> Work<'a> {
     }
 
     /// record every update of a branch during the period of a listing, or why
-    /// the updates could not be read.
+    /// the updates could not be read. `from` is every reading, the listing first.
     pub fn updates(
         &mut self,
         branch: &Entity,
         happened: std::result::Result<Vec<Happened>, String>,
         note: Option<String>,
-        listing: &Transcript,
+        from: &[&Transcript],
     ) -> Result<()> {
-        let happened = happened.map(|found| found.into_iter().map(|one| (one, listing)).collect());
-        self.on_branch(branch, aspect::UPDATES, happened, note, &[listing])
+        let happened = happened.map(|found| found.into_iter().map(|one| (one, from[0])).collect());
+        self.on_branch(branch, aspect::UPDATES, happened, note, from)
     }
 
     /// record every time someone went around the rules of one branch during
