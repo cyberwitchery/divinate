@@ -85,10 +85,10 @@ repositories of github:acme · as of 2026-03-27T00:00:00Z
 - a repository is **collected** when a collection has a list of what happened in
   it, such as its tickets or pull requests. the collection of the organisation
   has none, so it doesn’t count. on azure devops, the collection of a project
-  counts for each repository it read. an older collection counts, too, and so
-  does one that was cut off after its first list. the summary of that collection,
-  further up, has its date, and says `cannot tell` where a rule needed something
-  that wasn’t read.
+  counts for each repository it read. the latest collection counts however old it
+  is, and even when it was cut off after its first list. its summary, further up,
+  has the date, and says `cannot tell` where a rule needed something that wasn’t
+  read.
 - one that **could not be read** has a collection without any such list, usually
   because of a rate limit. collect it again.
 - one that is **not on the list** has a collection and belongs to the
