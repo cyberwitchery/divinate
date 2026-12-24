@@ -8,6 +8,8 @@ the repository keeps changing.
 
 ## install
 
+you need rust 1.95 or newer and a clone of this repository. in the clone, run:
+
 ```sh
 cargo install --path .
 ```
@@ -22,8 +24,10 @@ divinate uses the login of your command line tool or an env var:
 | gitlab | `glab config get token --host gitlab.com` | `GITLAB_TOKEN` |
 | azure devops | `az account get-access-token` | `AZURE_DEVOPS_EXT_PAT` |
 
-if `gh auth status` says you are logged in, you are ready for this tutorial
-(it’s on github). read access is enough.
+(the `az` command has a few more options, which are in
+[sources](sources.md#azure-devops).) if `gh auth status` says you are logged in,
+you are ready for this tutorial (it’s on github). read access is enough, though
+a few rows need more than that.
 
 ## collect a repository
 
@@ -34,8 +38,9 @@ col_b25ba381174bcdfec8ce
 ```
 
 this can take a few minutes. divinate reads the repository’s settings, every
-issue and pull request opened or merged in the last 90 days, and what happened
-to each. comments, reviews, ci results, and merges are all accounted for. to
+issue opened and every pull request opened or merged in the last 90 days, and
+what happened to each. comments, reviews, ci results, and merges are all
+accounted for. it also reads releases, deployments, and scanner alerts. to
 cover a different period, pass `--from` and `--until` with times such as
 `2026-01-01T00:00:00Z`.
 
@@ -83,20 +88,26 @@ requests were merged.
 
 the other two blocks are branches. `main` requires one approval and a passing
 check called `success`, and it was updated 51 times. the second branch is there
-because one pull request was merged into it. divinate looks at every branch
-that something was merged into.
+because one pull request was merged into it. besides the default branch,
+divinate looks at every branch that a pull request of the period goes into.
+
+an earlier version made this run. today’s prints a few more rows: `deployments`
+and a `backlog` for each scanner in the first block, and `bypasses`, `bypass
+list`, and `rules history` for each branch.
 
 a row that starts with `⬚` is something divinate could not read, with the
 reason on the right. the usual reason is a token that lacks a permission, but
 failures are weird and wonderful and multitudinous. there are none in the run
-above. in our document [reading the record](record.md) we explain every row.
+above, because it used an admin’s token. with any other, expect gaps for the
+scanner alerts, `branch protection`, `bypasses`, and `rules history`. in our
+document [reading the record](record.md) we explain every row.
 
 ## check a rule
 
 say the team has agreed on this: someone answers every bug report within a
 week, the bug is closed within 30 days, and the fix is reviewed by someone
-other than its author (the example from the readme). written down for divinate,
-that is:
+other than its author (much like the example from the readme). written down for
+divinate, that is:
 
 ```yaml
 process: bug tickets
@@ -172,7 +183,8 @@ slipping controls!
 
 a scheduled job that runs `divinate collect` once a day or once a week is the
 easiest way to build up this history. in other words: your ci can check your
-ci.
+ci. `divinate check` succeeds even when a rule is `broken`, and
+[commands](commands.md#divinate-check) shows how to make a job fail on that.
 
 [collecting on a schedule](schedule.md) has such a job for github actions and
 gitlab ci, and says where to keep `evidence/` between runs.
@@ -187,8 +199,9 @@ $ divinate verify
 verified 1 collections and 260 transcripts
 ```
 
-this checks that the directory is complete and that nothing in it was changed,
-and it works without network access or a login. after that they can run
+this checks that every collection still says what its stored responses say, and
+it works without network access or a login. it can’t tell when a whole
+collection is missing, so tell them how many there are. after that they can run
 `show`, `ledger`, and `check` with their own rules on your data.
 
 the directory contains what the platform returned, including issue texts,

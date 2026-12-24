@@ -3,8 +3,12 @@
 ## `no credential found`
 
 divinate couldn’t get a token. log in with the platform’s command line tool
-(`gh auth login`, `glab auth login`, or `az login`), or set `GITHUB_TOKEN`,
-`GITLAB_TOKEN`, or `AZURE_DEVOPS_EXT_PAT`.
+(`gh auth login` or `glab auth login`), or set `GITHUB_TOKEN` or
+`GITLAB_TOKEN`.
+
+for azure devops divinate doesn’t stop. it prints `no azure devops credential`
+and reads without one, which only shows parts of public projects. run `az login`
+or set `AZURE_DEVOPS_EXT_PAT`, and collect again.
 
 ## a row is a gap
 
@@ -16,8 +20,10 @@ printed next to it:
 | not authenticated | the token is missing or expired. log in again and collect again |
 | permission denied | the token isn’t allowed to read this. use one that is. [sources](sources.md) says what each platform asks for |
 | not found, or not visible to this credential | check the spelling of the repository. a private repository you have no access to looks exactly like one that doesn’t exist |
-| rate limited | the platform wants you to wait. collect again later. everything after this point in the run is marked `not attempted` |
-| reading stopped before the last page | a list broke off partway. collect again |
+| rate limited | the platform wants you to wait. collect again later |
+| not attempted | the platform rate limited an earlier request, so divinate stopped asking. collect again later |
+| reading stopped before the last page | the list has more than the 500 pages divinate reads. collect a shorter period, with a later `--from` |
+| refused a redirect | the platform answered with another address, which divinate never follows. the repository may have been renamed or moved, so check its name |
 | failed | a network or server problem. collect again |
 
 collecting again adds a new collection, and the old one with its gap stays
@@ -35,28 +41,48 @@ the output gives the reason for each one. the usual ones:
   know which items there are
 - the events of one item couldn’t be read
 - the ci results of a pull request couldn’t be read, though its reviews could
-- the settings or updates of a branch couldn’t be read
+- the settings or updates of a branch couldn’t be read, or only a part of them.
+  on github, an admin’s token can read them all
 - the branch settings changed between the collections before and after a
   merge, so divinate doesn’t know which ones applied
+- an older version of divinate made the collection, and didn’t read what the
+  rule asks for
+- the period starts more than 28 days back, and the rule asks for `without:
+  bypass`. github keeps bypasses for a month
+- the platform doesn’t say, such as who is a bot, or whether a push went around
+  the policies on azure devops
 
-all but the last come from a gap, and fixing the gap fixes the check. the last
-one gets rarer the more often you collect.
+the first four come from a gap, and fixing the gap fixes the check. the fifth
+gets rarer the more often you collect. for the next two, collect again, with a
+later `--from` if the rule is about bypasses. the last one stays.
 
-## a check finds nothing to check
+## a check says `no item to check`
 
 - the label doesn’t match. upper and lower case matter, so `Security` and
   `security` are different
 - the items were opened before the period started. collect with an earlier
   `--from`
 - with `when: merged`: nothing was merged in the period
+- the latest collection is of another repository. pick the right one with
+  `--collection`, or use `--all`
+
+when the latest collection is of an organisation, the check says `this
+collection did not read tickets` instead, since only the settings are read there.
+
+## `evidence/collections: No such file or directory`
+
+there is no `evidence/` where you ran the command. run it from the directory you
+collected in, or pass `--state`.
 
 ## `the pack "…" is not configured`
 
-a definition or a scope names a [pack](packs.md) that isn’t in
-`divinate.yaml`. divinate reads that file from the directory you run it in,
-so either run it from the directory that has the file or pass `--config`.
-`divinate pack <name>` tells you whether divinate finds the pack and can
-start it.
+a definition names a [pack](packs.md) that isn’t in `divinate.yaml`. divinate
+reads that file from the directory you run it in, so either run it from the
+directory that has the file or pass `--config`. `divinate pack <name>` tells you
+whether divinate finds the pack and can start it.
+
+when a scope names such a pack, `collect` says `cannot read "…"; a scope is one
+of: …` instead.
 
 ## a pattern gives a yaml error
 
@@ -68,7 +94,8 @@ reference to something else in the file.
 
 look for a note under the row. `the scanner is not set up` means the scanner
 is switched off for this repository. without a note the scanner is on and
-found nothing in the period.
+found nothing new in the period. alerts that were opened before it are in the
+`backlog` row of the scanner.
 
 ## collecting takes a long time
 
@@ -94,7 +121,10 @@ the collection, with something in it that yours doesn’t know. update divinate
 and try again.
 
 a line that says `derived by other rules` isn’t a failure. that collection was
-written by another version of divinate, and its files are intact.
+written by another version of divinate, and its files are intact. the same goes
+for `derived by the pack …, which is not in a configuration given with
+--config`. to have such a collection worked out again, pass a configuration with
+that version of the pack.
 
 ## a tls error such as `UnknownIssuer`
 
@@ -119,7 +149,8 @@ debian and ubuntu, which includes the certificates added with
 when the file can’t be read, isn’t valid pem, or holds no certificate,
 `collect` says so and stops before it sends a request. a [pack](packs.md)
 that reads a system makes its own requests and isn’t affected. it only sees
-`SSL_CERT_FILE` when its entry lists it under `inherit`.
+`SSL_CERT_FILE` when its entry lists it under `inherit`. the same goes for
+`HTTPS_PROXY`, which divinate itself uses when it’s set.
 
 if you can’t get the proxy’s certificate, run `collect` from a network that
 reaches the platform directly.

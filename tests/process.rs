@@ -524,6 +524,68 @@ branches:
 }
 
 #[test]
+fn a_branch_rule_does_not_hold_a_policy_read_in_part_against_the_branch() {
+    let rules = r"
+process: branch rules
+branches:
+  - name: one approval
+    approvals: 1
+  - name: two approvals
+    approvals: 2
+  - name: one check
+    checks: 1
+  - name: two checks
+    checks: 2
+";
+    let denied = || {
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+        )
+    };
+    let main = |responses: &BTreeMap<String, (u16, String)>| {
+        let report = checked_with(rules, &collect(responses).0);
+        assert_eq!(report.branches[0].item, "github:example/service@main");
+        report.branches[0].outcomes.clone()
+    };
+    let unread = |what: &str| {
+        Outcome::CannotTell(format!("{what} could not be read (permission denied: HTTP 403: Resource not accessible by integration), so more may be required"))
+    };
+    let protected = format!("{API}/branches/main/protection");
+    let rulesets = format!("{API}/rules/branches/main?per_page=100");
+    let mut responses = repository(3);
+    responses.insert(
+        protected.clone(),
+        (200, r#"{"required_pull_request_reviews":{"required_approving_review_count":1},"required_status_checks":{"contexts":["build"]}}"#.to_owned()),
+    );
+    // with both read, too little is too little.
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Kept,
+            Outcome::Broken("1 approvals required, not 2".into()),
+            Outcome::Kept,
+            Outcome::Broken("1 checks required, not 2".into()),
+        ]
+    );
+    // what protection requires holds without the rulesets, and what it does
+    // not require they may.
+    responses.insert(rulesets.clone(), denied());
+    let more = unread("branch rules");
+    assert_eq!(
+        main(&responses),
+        [Outcome::Kept, more.clone(), Outcome::Kept, more]
+    );
+    // nothing found in the rulesets alone is not a finding of nothing.
+    responses.insert(rulesets, (200, "[]".to_owned()));
+    responses.insert(protected, denied());
+    assert_eq!(
+        main(&responses),
+        std::array::from_fn::<_, 4, _>(|_| unread("branch protection"))
+    );
+}
+
+#[test]
 fn findings_are_work_items_with_a_population_per_scanner() {
     let (collection, _) = collect(&repository(3));
     let state = |aspect: &str| {
@@ -1330,6 +1392,44 @@ fn changes_are_selected_by_the_files_they_touch() {
     let report = checked_with(&definition, &collection);
     assert_eq!(report.rows.len(), 1);
     assert_eq!(labels(&report.rows[0]), ["cannot tell"]);
+}
+
+#[test]
+fn a_change_with_more_files_than_github_lists_is_not_left_out() {
+    let definition = format!("{ALL_MERGED}  paths: src/auth/**\nsteps:\n  - name: reviewed\n    event: approval\n    by: someone else\n    before: merge\n");
+    // change 2 touches many files, and none that was listed is what the rule
+    // is about.
+    let touching = |files: usize| {
+        let listed = (0..files)
+            .map(|file| format!(r#"{{"filename":"generated/{file}.rs"}}"#))
+            .collect::<Vec<_>>();
+        let mut responses = repository(3);
+        responses.insert(
+            format!("{API}/pulls/2/files?per_page=100"),
+            (200, format!("[{}]", listed.join(","))),
+        );
+        collect(&responses).0
+    };
+    let paths = |collection: &Collection| {
+        let change = collection
+            .statement_about("github:example/service#2", "change")
+            .unwrap();
+        change.reading.value().unwrap()["paths"].clone()
+    };
+    let all = touching(2999);
+    assert_eq!(paths(&all).as_array().unwrap().len(), 2999);
+    assert!(checked_with(&definition, &all).rows.is_empty());
+    // github stops at 3000 files and doesn't say so.
+    let cut = touching(3000);
+    assert!(paths(&cut).is_null());
+    let report = checked_with(&definition, &cut);
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(
+        report.rows[0].outcomes,
+        [Outcome::CannotTell(
+            "not all files github:example/service#2 touches were read".into()
+        )]
+    );
 }
 
 #[test]

@@ -25,7 +25,7 @@ collect:
     # waited for the one before it still starts from the latest commit.
     GIT_STRATEGY: none
   script:
-    - cargo install --locked --git https://github.com/cyberwitchery/divinate --rev fea1623743356ef118bd0eeaf79d16acbc814c82 divinate
+    - cargo install --locked --git https://github.com/cyberwitchery/divinate --rev 3676b9b3e4a10f9d7d5bfd817a81f6bcaa4b82cd divinate
     - rm -rf record
     - git clone --depth 1 --branch "$CI_COMMIT_BRANCH" "https://oauth2:${RECORD_PUSH_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" record
     - cd record

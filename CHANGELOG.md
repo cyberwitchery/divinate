@@ -108,5 +108,19 @@ no verdicts.
 - a step with `named` or `of: required checks` looks at every event by an
   account, not only its first. the built-in sources name no account for a
   check, so this only showed in the collection of a pack
+- a branch rule with `approvals` or `checks` is `cannot tell` when what could be
+  read of the branch's settings asks for too little and the rest couldn't be
+  read. it was `broken`, so a token that can't read github's branch protection
+  could make a protected branch look unprotected
+- refuse a pack's reading that repeats a credential the pack was given when json
+  writes it with escapes, such as one with a quote or a line break, and refuse
+  what a pack derives when it repeats one. both were stored
+- on github, don't record the files of a pull request with 3000 or more. github
+  lists no more than that and doesn't say so, and a rule with `paths` left out a
+  pull request whose matching file wasn't listed. it is `cannot tell` now
+- on gitlab, count a pipeline only when it ran on the newest commit of the merge
+  request, or on a merge gitlab made from it. one that passed on an earlier
+  commit kept a step that asks for `pipeline`. `collect` reads each commit gitlab
+  made for a merged results pipeline or a merge train to tell which it was
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

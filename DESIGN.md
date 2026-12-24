@@ -80,7 +80,7 @@ an **entity** is a thing. there are six classes:
 | actor | someone who does things | user, bot, group |
 | work item | something that gets opened and eventually closed | ticket, change, finding |
 | event | something that happened at a point in time | comment, approval, merge, push, check passed |
-| product | something the process puts out | release |
+| product | something the process puts out | release, deployment |
 | rule | a requirement that has an identity of its own on the platform | |
 
 the platforms in core fill the first five classes. `rule` is there for
@@ -88,8 +88,9 @@ sources that give a requirement its own id. on the three platforms a
 requirement is recorded as the state of its branch.
 
 an entity’s id is made of the host, its kind, and the id the platform itself
-uses, so it survives a rename. it has a kind in divinate’s words (`change`)
-and one in the platform’s (`merge request`).
+uses, so it survives a rename. a branch has no such id, so its name is part of
+it. an entity has a kind in divinate’s words (`change`) and one in the
+platform’s (`merge request`).
 
 a **statement** is one fact about one entity: the review policy of a branch,
 the state of a ticket, or a list such as the pull requests merged in a
@@ -125,11 +126,13 @@ since the platform did answer the question.
 different requests. when the ci results fail, the reviews are still recorded,
 and only rules about checks answer `cannot tell` for that item.
 
-**branch settings are samples.** platforms don’t keep a history of their
-settings, so each collection has the settings as of its own time. a rule that
-needs the settings at the time of a merge uses the first collection after the
-merge. when the collection before the merge differs, the settings changed
-somewhere in between and the rule answers `cannot tell`.
+**branch settings are samples, unless the platform keeps their history.**
+github keeps the history of a ruleset, so a rule that needs a ruleset at the
+time of a merge uses the version from then, if the token could read it. the
+other settings have no history, and each collection has them as of its own
+time. for those, a rule uses the first collection after the merge. when the
+collection before the merge differs, the settings changed somewhere in between
+and the rule answers `cannot tell`.
 
 **an account is only a person’s when the platform says so.** platforms leave
 the kind of account out of some responses. divinate records such an account
@@ -162,7 +165,8 @@ shapes as the existing ones, and everything downstream works without changes.
 ## checking
 
 a process definition has `items` and `steps` for rules about tickets, pull
-requests, and findings, and `branches` for rules about settings.
+requests, findings, releases, and deployments, and `branches` for rules about
+settings and what happened to a branch.
 [docs/processes.md](docs/processes.md) is the reference.
 
 `check` is a function of a definition and a collection (plus the earlier
@@ -203,11 +207,12 @@ keep either from weakening the rest:
   nothing else. that keeps the property the built-in sources have: the model
   is a function of the transcripts and can be worked out again later. the
   collection records the pack and its version, and `verify` asks that
-  version again when it’s configured.
+  version again when you name a configuration that has it.
 - what a source pack derives is checked before it’s stored: ids stay in the
-  pack’s own namespace, and every statement names transcripts that exist.
+  pack’s own namespace, and a transcript that a statement names has to exist.
 - a pack is started with an almost empty environment and gets the variables
-  its entry names. a reading that repeats one of those values is refused.
+  its entry names. a reading or a derivation that repeats one of those values is
+  refused.
 
 a pack can also ship process definitions, which is how a set of rules for a
 framework or a company policy can be handed around as one thing.
@@ -220,6 +225,7 @@ again, and compares the result with the stored collection. a collection with
 a different `DERIVATION` has its files checked and is reported as derived by
 other rules.
 
-this shows that the directory is intact and consistent with itself. the
-directory isn’t signed, so it doesn’t show where it came from.
+this shows that the collections in the directory are intact and say what their
+transcripts say. it can’t show that a whole collection is missing. the
+directory isn’t signed either, so it doesn’t show where it came from.
 [docs/security.md](docs/security.md) describes what that means in practice.

@@ -175,10 +175,11 @@ fn a_project_is_read_when_the_path_names_no_group() {
     let value = about.reading.value().unwrap();
     assert_eq!(value["target_branch"], "main");
     assert_eq!(value["targets_default_branch"], true);
-    // one pipeline passed and one failed. of the three jobs of the newest
-    // pipeline, one passed, one failed, and one never ran.
+    // the pipeline on the newest commit passed. the one that failed ran on an
+    // earlier commit. of the three jobs of the pipeline that counts, one
+    // passed, one failed, and one never ran.
     assert_eq!(kinds(&change.uid, "check passed"), 2);
-    assert_eq!(kinds(&change.uid, "check failed"), 2);
+    assert_eq!(kinds(&change.uid, "check failed"), 1);
     let named = |name: &str| {
         derived
             .entities
@@ -376,6 +377,122 @@ fn unreadable_jobs_leave_the_checks_unknown_and_the_reviews_standing() {
     assert_eq!(labels, ["kept", "cannot tell"]);
 }
 
+/// the newest commit of the merge request, and one it had before.
+const HEAD: &str = "3f467b9e7ed6241bf3052cdccd47f4c2aec6c924";
+const EARLIER: &str = "1111111111111111111111111111111111111111";
+
+/// a pipeline of the merge request, as gitlab lists it.
+fn pipeline(id: u64, sha: &str, reference: &str, status: &str) -> String {
+    format!(
+        r#"{{"id":{id},"sha":"{sha}","ref":"{reference}","source":"merge_request_event","status":"{status}","created_at":"2026-03-19T09:00:00.000Z","updated_at":"2026-03-19T09:30:00.000Z"}}"#
+    )
+}
+
+/// the project with other pipelines, each with one job called `test` that
+/// ended the same way, and with the commits gitlab made to run them on, each
+/// with the commit it was made from.
+fn piped(pipelines: &[(u64, &str, &str, &str)], made: &[(&str, &str)]) -> Responses {
+    let base = format!("{API}/projects/7");
+    let mut responses = project(3);
+    let listed = pipelines
+        .iter()
+        .map(|(id, sha, reference, status)| pipeline(*id, sha, reference, status))
+        .collect::<Vec<_>>();
+    responses.insert(
+        format!("{base}/merge_requests/2/pipelines?per_page=100"),
+        (200, format!("[{}]", listed.join(","))),
+    );
+    for (id, _, _, status) in pipelines {
+        responses.insert(
+            format!("{base}/pipelines/{id}/jobs?per_page=100"),
+            (200, format!(r#"[{{"id":{id}1,"name":"test","status":"{status}","finished_at":"2026-03-19T09:25:00.000Z"}}]"#)),
+        );
+    }
+    for (sha, from) in made {
+        responses.insert(
+            format!("{base}/repository/commits/{sha}?stats=false"),
+            (200, format!(r#"{{"id":"{sha}","title":"Merge branch 'fix' into 'main'","parent_ids":["2adc745e20d7a07fb7f177853d3e78a95b007aef","{from}"]}}"#)),
+        );
+    }
+    responses
+}
+
+/// whether the pipeline and its job passed before the merge. the collection
+/// is also stored and derived again.
+fn validated(responses: &Responses) -> [Outcome; 2] {
+    let (collection, transcripts) = collect(responses);
+    let directory = tempfile::tempdir().unwrap();
+    record::store(directory.path(), &collection, &transcripts).unwrap();
+    verify::verify(directory.path()).unwrap();
+    let path = directory.path().join("process.yaml");
+    fs::write(
+        &path,
+        "process: p\nitems:\n  kind: change\n  when: merged\nsteps:\n  - name: pipeline\n    event: check passed\n    named: [pipeline]\n    before: merge\n  - name: job\n    event: check passed\n    named: [test]\n    before: merge\n",
+    )
+    .unwrap();
+    let mut report = process::check(&process::load(&path).unwrap(), &collection, &[]).unwrap();
+    report.rows.remove(0).outcomes.try_into().unwrap()
+}
+
+fn passed(responses: &Responses) -> [&'static str; 2] {
+    validated(responses).map(|outcome| outcome.label())
+}
+
+#[test]
+fn a_pipeline_on_an_earlier_commit_says_nothing_of_a_merge_request() {
+    let on_head = piped(&[(31, HEAD, "fix", "success")], &[]);
+    assert_eq!(passed(&on_head), ["kept", "kept"]);
+    // nothing ran on the newest commit.
+    let before = piped(&[(30, EARLIER, "fix", "success")], &[]);
+    assert_eq!(passed(&before), ["broken", "broken"]);
+    // what ran on it failed, and a pipeline that was started again on the
+    // earlier commit is the newest one.
+    let again = [
+        (30, EARLIER, "fix", "success"),
+        (31, HEAD, "fix", "failed"),
+        (32, EARLIER, "fix", "success"),
+    ];
+    assert_eq!(passed(&piped(&again, &[])), ["broken", "broken"]);
+}
+
+#[test]
+fn a_pipeline_on_a_merge_gitlab_made_counts_for_the_commit_it_was_made_from() {
+    const MADE: &str = "5547bf28fd5547bf28fd5547bf28fd5547bf28fd";
+    let merged = [(31, MADE, "refs/merge-requests/2/merge", "success")];
+    assert_eq!(passed(&piped(&merged, &[(MADE, HEAD)])), ["kept", "kept"]);
+    assert_eq!(
+        passed(&piped(&merged, &[(MADE, EARLIER)])),
+        ["broken", "broken"]
+    );
+    // a commit that cannot be read leaves it open.
+    let mut denied = piped(&merged, &[]);
+    denied.insert(
+        format!("{API}/projects/7/repository/commits/{MADE}?stats=false"),
+        (403, r#"{"message":"403 Forbidden"}"#.to_owned()),
+    );
+    assert_eq!(passed(&denied), ["cannot tell", "cannot tell"]);
+}
+
+#[test]
+fn a_merge_train_that_squashes_counts_after_a_pipeline_on_the_newest_commit() {
+    // the commit a train made from a squashed one, which gitlab names nowhere.
+    const MADE: &str = "456bf12911456bf12911456bf12911456bf12911";
+    const SQUASHED: &str = "974715247e974715247e974715247e974715247e";
+    let train = (32, MADE, "refs/merge-requests/2/train", "success");
+    let made = [(MADE, SQUASHED)];
+    let after = piped(&[(31, HEAD, "fix", "failed"), train], &made);
+    assert_eq!(passed(&after), ["kept", "kept"]);
+    let alone = piped(&[(30, EARLIER, "fix", "success"), train], &made);
+    let unknown =
+        "gitlab does not say which commit a pipeline of its merge train was for".to_owned();
+    for outcome in validated(&alone) {
+        let Outcome::CannotTell(reason) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(reason.contains(&unknown), "{reason}");
+    }
+}
+
 #[test]
 fn a_merge_request_is_read_with_its_files_and_a_project_with_its_releases() {
     let (collection, transcripts) = collect(&project(3));
@@ -429,7 +546,7 @@ fn a_collection_can_leave_out_the_files_of_each_merge_request() {
     assert_eq!(
         report.rows[0].outcomes[0],
         Outcome::CannotTell(
-            "the files gitlab:example/platform/service!2 touches were not read".into()
+            "not all files gitlab:example/platform/service!2 touches were read".into()
         )
     );
 }

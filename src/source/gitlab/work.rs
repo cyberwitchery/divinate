@@ -6,20 +6,25 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::capture::{
-    APPROVALS, CLOSED_BY, DIFFS, ISSUES, JOBS, MERGED, MERGE_REQUESTS, NOTES, PIPELINES, PUSHES,
-    RELEASES, STATE_EVENTS,
+    APPROVALS, CLOSED_BY, COMMIT, DIFFS, ISSUES, JOBS, MERGED, MERGE_REQUESTS, NOTES, PIPELINES,
+    PUSHES, RELEASES, STATE_EVENTS,
 };
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
-use crate::source::build::{find, items, list, single, Span};
+use crate::source::build::{find, items, list, object_id, single, Span};
 use crate::source::work::{Actor, Details, Happened, Item, Reference, Release, Target, Work};
 use crate::transcript::Transcript;
 
-/// the project-level numbers of the issues or merge requests a listing names.
-pub(super) fn numbers(listing: &Transcript) -> Vec<u64> {
-    items(listing)
-        .iter()
-        .filter_map(|item| item["iid"].as_u64())
+/// the issues or merge requests a listing names, by their project-level
+/// number.
+pub(super) fn numbered(listing: &Transcript) -> BTreeMap<u64, Value> {
+    by_number(items(listing))
+}
+
+fn by_number(items: Vec<Value>) -> BTreeMap<u64, Value> {
+    items
+        .into_iter()
+        .filter_map(|item| Some((item["iid"].as_u64()?, item)))
         .collect()
 }
 
@@ -33,20 +38,100 @@ fn own_pipelines(listing: &Transcript) -> Vec<Value> {
         .collect()
 }
 
-/// the pipelines that ran on the newest commit of a merge request. their jobs
-/// are read one by one. pipeline ids grow, so the newest pipeline has the
-/// highest.
-pub(super) fn head_pipelines(listing: &Transcript) -> Vec<u64> {
-    let pipelines = own_pipelines(listing);
-    let Some(newest) = pipelines
+/// what a pipeline ran on when that was no commit of the merge request:
+/// `merge` for the merge request merged into its target, and `train` for the
+/// same behind the others of a merge train.
+fn merge_result(pipeline: &Value) -> Option<&str> {
+    let (_, what) = pipeline["ref"]
+        .as_str()?
+        .strip_prefix("refs/merge-requests/")?
+        .split_once('/')?;
+    matches!(what, "merge" | "train").then_some(what)
+}
+
+/// the commits gitlab made to run a merge request's pipelines on. their
+/// parents say which commit of the merge request each was made from.
+pub(super) fn made(listing: &Transcript) -> BTreeSet<String> {
+    own_pipelines(listing)
         .iter()
-        .max_by_key(|pipeline| pipeline["id"].as_u64())
-    else {
-        return Vec::new();
-    };
+        .filter(|pipeline| merge_result(pipeline).is_some())
+        .filter_map(|pipeline| pipeline["sha"].as_str())
+        .filter(|sha| object_id(sha))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// the pipelines that ran on the newest commit of a merge request, or on a
+/// merge gitlab made from it, or why that cannot be told. one on an earlier
+/// commit says nothing of what was merged.
+///
+/// a merge train that squashes runs on a commit made from a squashed one,
+/// which gitlab does not tie to the merge request. a train takes the newest
+/// commit, and pipeline ids grow, so its pipeline counts when an earlier one
+/// ran on the newest commit already.
+pub(super) fn head_pipelines(
+    change: &Value,
+    listing: &Transcript,
+    commits: &[&Transcript],
+) -> std::result::Result<Vec<Value>, String> {
+    let pipelines = own_pipelines(listing);
+    if pipelines.is_empty() {
+        return Ok(pipelines);
+    }
+    let newest = change["sha"]
+        .as_str()
+        .ok_or("gitlab did not say which commit is its newest")?;
+    let (mut head, mut trains) = (Vec::new(), Vec::new());
+    for pipeline in pipelines {
+        if pipeline["sha"] == newest {
+            head.push(pipeline);
+            continue;
+        }
+        let Some(what) = merge_result(&pipeline) else {
+            continue;
+        };
+        let commit = commits
+            .iter()
+            .find(|commit| commit.parameter("sha") == pipeline["sha"].as_str())
+            .ok_or("a commit its pipelines ran on was not read")?;
+        if let Some(reason) = commit.contents.termination.gap() {
+            return Err(format!(
+                "a commit its pipelines ran on could not be read ({reason})"
+            ));
+        }
+        let made = single(commit).unwrap_or_default();
+        let parents = made["parent_ids"]
+            .as_array()
+            .ok_or("gitlab did not say what a commit its pipelines ran on was made from")?;
+        if parents.iter().any(|parent| parent == newest) {
+            head.push(pipeline);
+        } else if what == "train" {
+            trains.push(pipeline);
+        }
+    }
+    let first = head
+        .iter()
+        .filter_map(|pipeline| pipeline["id"].as_u64())
+        .min();
+    if first.is_none() && !trains.is_empty() {
+        return Err(
+            "gitlab does not say which commit a pipeline of its merge train was for".into(),
+        );
+    }
+    trains.retain(|train| train["id"].as_u64() > first);
+    head.extend(trains);
+    Ok(head)
+}
+
+/// the newest of a merge request's pipelines, and the others on the same
+/// commit. their jobs are read one by one.
+pub(super) fn newest(pipelines: &[Value]) -> Vec<u64> {
+    let newest = pipelines
+        .iter()
+        .max_by_key(|pipeline| pipeline["id"].as_u64());
     pipelines
         .iter()
-        .filter(|pipeline| pipeline["sha"] == newest["sha"])
+        .filter(|pipeline| newest.is_some_and(|newest| pipeline["sha"] == newest["sha"]))
         .filter_map(|pipeline| pipeline["id"].as_u64())
         .collect()
 }
@@ -62,11 +147,8 @@ pub(super) fn targets(transcripts: &[Transcript]) -> BTreeSet<String> {
 }
 
 /// the merge requests a listing says were merged in its period.
-pub(super) fn merged_in_period(listing: &Transcript) -> Vec<u64> {
-    merged(listing)
-        .iter()
-        .filter_map(|item| item["iid"].as_u64())
-        .collect()
+pub(super) fn merged_in_period(listing: &Transcript) -> BTreeMap<u64, Value> {
+    by_number(merged(listing))
 }
 
 fn merged(listing: &Transcript) -> Vec<Value> {
@@ -75,6 +157,23 @@ fn merged(listing: &Transcript) -> Vec<Value> {
         .into_iter()
         .filter(|item| period.holds(&item["merged_at"]))
         .collect()
+}
+
+/// the readings of one resource, by the name of the item they are about.
+fn by_item<'a>(
+    transcripts: &'a [Transcript],
+    resource: &str,
+) -> BTreeMap<&'a str, Vec<&'a Transcript>> {
+    let mut found = BTreeMap::<&str, Vec<&Transcript>>::new();
+    for transcript in transcripts {
+        if transcript.contents.resource == resource {
+            found
+                .entry(&transcript.contents.subject)
+                .or_default()
+                .push(transcript);
+        }
+    }
+    found
 }
 
 /// derive the tickets and changes of one project, their events, the actors
@@ -88,14 +187,10 @@ pub(super) fn derive(
 ) -> Result<()> {
     // what was read about each item, by the item's name and then by resource.
     let mut read = BTreeMap::<&str, BTreeMap<&str, &Transcript>>::new();
-    let mut jobs = BTreeMap::<&str, Vec<&Transcript>>::new();
+    let jobs = by_item(transcripts, JOBS);
+    let commits = by_item(transcripts, COMMIT);
     for transcript in transcripts {
         let resource = transcript.contents.resource.as_str();
-        if resource == JOBS {
-            jobs.entry(&transcript.contents.subject)
-                .or_default()
-                .push(transcript);
-        }
         if [NOTES, STATE_EVENTS, CLOSED_BY, APPROVALS, PIPELINES, DIFFS].contains(&resource) {
             read.entry(&transcript.contents.subject)
                 .or_default()
@@ -139,6 +234,7 @@ pub(super) fn derive(
             &item,
             project_id,
             read.get(name.as_str()),
+            commits.get(name.as_str()).map_or(&[][..], Vec::as_slice),
             jobs.get(name.as_str()).map_or(&[][..], Vec::as_slice),
         )?;
         let diffs = read
@@ -326,6 +422,7 @@ fn details<'a>(
     item: &Value,
     project_id: u64,
     read: Option<&BTreeMap<&str, &'a Transcript>>,
+    commits: &[&'a Transcript],
     jobs: &[&'a Transcript],
 ) -> Result<Details<'a>> {
     let needed = if of == kind::CHANGE {
@@ -354,8 +451,9 @@ fn details<'a>(
         // the checks can be unread while the rest of what happened stands.
         let pipelines = read.and_then(|read| read.get(PIPELINES).copied());
         details.transcripts.extend(pipelines);
+        details.transcripts.extend(commits);
         details.transcripts.extend(jobs);
-        match checks(pipelines, jobs) {
+        match checks(item, pipelines, commits, jobs) {
             Ok(checks) => events.extend(checks),
             Err(reason) => details.without_checks(&reason),
         }
@@ -408,22 +506,25 @@ fn details<'a>(
     Ok(details)
 }
 
-/// how the checks on a merge request ended: each of its pipelines as a whole,
-/// and each job of the pipelines on its newest commit. or why that could not
-/// be read.
+/// how the checks on a merge request ended: each pipeline on its newest commit
+/// as a whole, and each job of the newest of them. or why that could not be
+/// read.
 fn checks(
+    change: &Value,
     pipelines: Option<&Transcript>,
+    commits: &[&Transcript],
     jobs: &[&Transcript],
 ) -> std::result::Result<Vec<Happened>, String> {
     let listing = pipelines.ok_or("its pipelines were not read")?;
     if let Some(reason) = listing.contents.termination.gap() {
         return Err(reason);
     }
-    let mut checks = own_pipelines(listing)
+    let head = head_pipelines(change, listing, commits)?;
+    let mut checks = head
         .iter()
         .filter_map(|pipeline| check(pipeline, "pipeline", "updated_at", Some("pipeline")))
         .collect::<Vec<_>>();
-    for pipeline in head_pipelines(listing) {
+    for pipeline in newest(&head) {
         let pipeline = pipeline.to_string();
         let read = jobs
             .iter()

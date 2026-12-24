@@ -41,7 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-      - run: cargo install --locked --git https://github.com/cyberwitchery/divinate --rev fea1623743356ef118bd0eeaf79d16acbc814c82 divinate
+      - run: cargo install --locked --git https://github.com/cyberwitchery/divinate --rev 3676b9b3e4a10f9d7d5bfd817a81f6bcaa4b82cd divinate
       - run: divinate collect "$SCOPE"
         env:
           GITHUB_TOKEN: ${{ secrets.DIVINATE_TOKEN }}

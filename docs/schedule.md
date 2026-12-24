@@ -1,10 +1,16 @@
 # collecting on a schedule
 
-divinate knows more the more often it collects. branch settings are recorded
-as of each collection, so a rule that needs the settings at the time of a
-merge answers `cannot tell` when they changed between the collections around
-it. and github keeps one year of branch activity, so older updates can only be
-checked if they were collected in time.
+divinate knows more the more often it collects. most branch settings are
+recorded as of each collection, so a rule that needs the settings at the time of
+a merge answers `cannot tell` when they changed between the collections around
+it. (github’s rulesets are the exception: they have a history, which divinate
+reads when the token may see it.) and github keeps one year of branch activity
+and one month of bypasses, so older ones can only be checked if they were
+collected in time.
+
+a rule with `without: bypass` can only be `kept` on github when the period starts
+at most 28 days before the collection. the default is 90 days, so pass a later
+`--from` if you want to check that one.
 
 this page describes a ci job that runs `divinate collect` on a schedule, where
 `evidence/` should live between its runs, and how fast the directory grows.
@@ -54,7 +60,11 @@ the gitlab job in a `resource_group`. a run that had to wait for another
 starts from the commit that one pushed, not from the one it was queued with.
 
 there is no release of divinate yet, so both jobs build it from a fixed commit
-of this repository with `cargo install`. change `--rev` to update it.
+of this repository with `cargo install`. change `--rev` to update it, and do
+that now and then: a job only records what its version of divinate reads, and
+some of that is gone from the platform later. after an update, `verify` lists
+the older collections as `derived by other rules` when the new version works
+them out differently. it still checks their files, and the job passes.
 
 each job uses two tokens, one to read what it collects and one to push to the
 record:
@@ -71,9 +81,10 @@ on github, the job’s own token only reaches the record’s repository, so
 reading takes a token of its own. divinate takes a github token from `gh auth
 token` and then from `GITHUB_TOKEN`, and a gitlab token from `glab` and then
 from `GITLAB_TOKEN`. what the reading token has to be allowed is in
-[sources](sources.md). on github, read access to the repository covers almost
-everything, the three alert rows need a token that may read security events,
-and only an admin’s can read `branch protection`. on gitlab, approval
+[sources](sources.md). on github, read access to the repository covers most
+rows. the `findings` and `backlog` rows need a token that may read security
+events, and `branch protection`, `bypasses`, `rules history`, and all of the
+`bypass list` one that may administer the repository. on gitlab, approval
 settings and approval rules are only shown to members of the project.
 
 an expired reading token doesn’t fail the job: a request the platform refuses
@@ -94,7 +105,8 @@ as much as the first one did.
 
 we ran the steps of the github job twice, a few minutes apart, on divinate’s
 own repository, with a bare git repository called `record.git` standing in
-for the record’s repository. the period had 28 tickets and 47 pull requests.
+for the record’s repository. that was an earlier version of divinate, which read
+a little less. the period had 28 tickets and 47 pull requests.
 after the first run, `evidence/` took 12M and `record.git` 1.8M. after the
 second, in a fresh clone:
 

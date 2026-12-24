@@ -17,6 +17,8 @@ made to fit your workflow.
 
 ## installation
 
+you need rust 1.95 or newer and a clone of this repository. in the clone, run:
+
 ```sh
 cargo install --path .
 ```
@@ -25,9 +27,9 @@ we’ll publish it to crates.io soon!
 
 ## usage
 
-by default divinate reads using `gh`, `glab`, or `az`. you can also set
-`GITHUB_TOKEN`, `GITLAB_TOKEN`, or `AZURE_DEVOPS_EXT_PAT` (read
-access is enough!).
+by default divinate uses the login of `gh`, `glab`, or `az`. you can also set
+`GITHUB_TOKEN`, `GITLAB_TOKEN`, or `AZURE_DEVOPS_EXT_PAT`. read access is enough
+for most of it, and [sources](docs/sources.md) says what needs more.
 
 to gather the information for a repository, run:
 
@@ -85,14 +87,15 @@ this prints every ticket tagged `security` with a result for each step:
 | n/a | the step does not apply, such as a ticket without a merge request |
 
 rules can also be about merge requests (approved by two people, all required
-checks passed before the merge) and about branches (a review is required,
-nobody pushes directly). `--all` prints a summary for every repository you
-collected, and `--json` prints the results for a script.
+checks passed before the merge), releases, deployments, scanner findings, and
+branches (a review is required, nobody pushes directly). `--all` prints a
+summary for every repository you collected, and `--json` prints the results for
+a script.
 
 when you pass `evidence/` on to someone else, such as an auditor, they can run
-`divinate verify` on it. it confirms that the files are complete and unchanged,
-and it needs neither network access nor a login. they can then run their own
-checks on the same data.
+`divinate verify` on it. it confirms that every collection still says what the
+stored responses say, and it needs neither network access nor a login. they can
+then run their own checks on the same data.
 
 ## documentation
 

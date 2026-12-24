@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use crate::error::{Error, Result};
 use crate::parse_time;
 use crate::source::reading::{self, failure, linked_page, percent_encode, Api, Reader};
@@ -44,6 +46,8 @@ pub const MERGED: &str = "gitlab/merged-merge-requests/v1";
 pub const PIPELINES: &str = "gitlab/merge-request-pipelines/v1";
 /// the jobs of one pipeline that ran for a merge request.
 pub const JOBS: &str = "gitlab/pipeline-jobs/v1";
+/// one commit gitlab made to run a merge request's pipelines on.
+pub const COMMIT: &str = "gitlab/commit/v1";
 /// the files one merge request touches.
 pub const DIFFS: &str = "gitlab/merge-request-diffs/v1";
 /// every release of one project.
@@ -199,7 +203,7 @@ fn project(
         &parameters,
         format!("{base}/issues?scope=all&{opened}"),
     )?;
-    let numbers = super::work::numbers(&issues);
+    let listed = super::work::numbered(&issues);
     transcripts.push(issues);
     details(
         reader,
@@ -207,7 +211,7 @@ fn project(
         &subject,
         "issues",
         false,
-        &numbers,
+        &listed,
         transcripts,
     )?;
     let opened = reader.read(
@@ -225,10 +229,10 @@ fn project(
             "{base}/merge_requests?scope=all&state=merged&updated_after={from}&order_by=updated_at&sort=asc&per_page=100"
         ),
     )?;
-    let mut numbers = super::work::numbers(&opened);
-    numbers.extend(super::work::merged_in_period(&merged));
-    numbers.sort_unstable();
-    numbers.dedup();
+    // the listing of what was opened says what a merge request was, as in
+    // the derivation.
+    let mut listed = super::work::merged_in_period(&merged);
+    listed.extend(super::work::numbered(&opened));
     transcripts.extend([opened, merged]);
     details(
         reader,
@@ -236,7 +240,7 @@ fn project(
         &subject,
         "merge_requests",
         period.files,
-        &numbers,
+        &listed,
         transcripts,
     )?;
     transcripts.push(reader.read(
@@ -255,7 +259,7 @@ fn details(
     subject: &str,
     collection: &str,
     with_files: bool,
-    numbers: &[u64],
+    listed: &BTreeMap<u64, Value>,
     transcripts: &mut Vec<Transcript>,
 ) -> Result<()> {
     let (marker, last) = if collection == "issues" {
@@ -274,7 +278,7 @@ fn details(
     if collection != "issues" {
         readings.push((PIPELINES, "pipelines?per_page=100"));
     }
-    for number in numbers {
+    for (number, entry) in listed {
         let number = number.to_string();
         let item = format!("{subject}{marker}{number}");
         for (resource, path) in &readings {
@@ -284,13 +288,28 @@ fn details(
                 &[("number", &number)],
                 format!("{base}/{collection}/{number}/{path}"),
             )?;
-            let pipelines = if *resource == PIPELINES {
-                super::work::head_pipelines(&read)
-            } else {
-                Vec::new()
-            };
+            if *resource != PIPELINES {
+                transcripts.push(read);
+                continue;
+            }
+            let commits = super::work::made(&read)
+                .iter()
+                .map(|sha| {
+                    reader.read(
+                        COMMIT,
+                        &item,
+                        &[("number", &number), ("sha", sha)],
+                        format!("{base}/repository/commits/{sha}?stats=false"),
+                    )
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // where that cannot be told, no job counts either.
+            let head =
+                super::work::head_pipelines(entry, &read, &commits.iter().collect::<Vec<_>>())
+                    .unwrap_or_default();
             transcripts.push(read);
-            for pipeline in pipelines {
+            transcripts.extend(commits);
+            for pipeline in super::work::newest(&head) {
                 let pipeline = pipeline.to_string();
                 transcripts.push(reader.read(
                     JOBS,
