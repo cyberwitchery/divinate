@@ -51,7 +51,7 @@ some more things to keep in mind:
 
 | question | where the answer is |
 |---|---|
-| was every repository of the organisation looked at? | collect the organisation as well (`github:OWNER`). `divinate check --all` then names the ones with no collection |
+| was every repository of the organisation looked at? | collect the organisation as well (`github:OWNER`). `divinate check --all` then names the ones with no collection. an old or partly read collection counts as one, so also look at the date and any `cannot tell` in each repository’s own summary |
 | does the branch require review? how many approvals? | the `review policy` row, or a `branches` rule with `approvals` |
 | does the branch require ci checks? | the `required checks` row, or a rule with `checks` |
 | did anyone push to the branch directly? | a rule with `without: [push, force push]` |
@@ -191,9 +191,8 @@ reasons, since they tell you which pull request or which missing permission
 is behind a result.
 
 with a collection of the organisation itself, `--all` ends with its list of
-repositories. nothing was checked for one with `no collection` or
-`could not be read`, so name those in your answer, along with any `note` about
-the list.
+repositories. don’t count one with `no collection` or `could not be read` as
+checked. name those in your answer, along with any `note` about the list.
 
 ## step 6: answer
 
