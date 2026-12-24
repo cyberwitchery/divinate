@@ -7,9 +7,11 @@ thanks for wanting to help! divinate is written in rust (stable, edition
 scripts/ci.sh
 ```
 
-it runs the same checks as ci: formatting, clippy, the tests, the minimum
-rust version, the docs build, packaging, `cargo deny`, the unsafe budget, and
-coverage. it tells you which tools to install if one is missing.
+it runs the checks from ci that work on your machine: formatting, clippy, the
+tests, the minimum rust version, the docs build, packaging, `cargo deny`, the
+unsafe budget, and coverage. it tells you which tools to install if one is
+missing. ci also collects this repository with divinate itself and verifies the
+result, makes an sbom, and runs codeql.
 
 ## how the code is laid out
 
@@ -22,8 +24,9 @@ version:
 | `src/model.rs` | the model every platform is translated into |
 | `src/process/` | process definitions and `check` |
 | `src/pack.rs`, `src/pack/` | running packs |
-| `src/record.rs`, `src/verify.rs` | storing collections and verifying them |
-| `packs/`, `examples/` | packs that live in this repository |
+| `src/transcript.rs`, `src/record.rs`, `src/verify.rs` | storing responses and collections, and verifying them |
+| `src/main.rs`, `src/facts.rs`, `src/ledger.rs` | the command line, and what `show` and `ledger` print |
+| `packs/`, `examples/` | packs that live in this repository, and jobs that collect on a schedule |
 
 ## things to keep in mind
 

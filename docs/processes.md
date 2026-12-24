@@ -9,10 +9,10 @@ a good place). it isn’t stored in `evidence/`, so you can write a new rule
 tomorrow and check it against the collections you already have.
 
 there are two kinds of rules. steps are about tickets, pull requests,
-findings, and releases: “every bug is answered within a week”. branch rules
-are about settings: “main requires a review”. one file can have both. a file
-can also ask for [numbers](#numbers), such as the median time it takes to
-close a bug.
+findings, releases, and deployments: “every bug is answered within a week”.
+branch rules are about settings: “main requires a review”. one file can have
+both. a file can also ask for [numbers](#numbers), such as the median time it
+takes to close a bug.
 
 ## steps
 
@@ -46,11 +46,11 @@ each of those items.
 
 | key | meaning |
 |---|---|
-| `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert), `release`, or `deployment` |
-| `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high`. for a deployment, it is its environment, such as `production` |
-| `when` | `opened` picks the items opened in the period, which is the default. `merged` picks the pull requests merged in it. `open` and `dismissed` pick [findings](#findings) |
+| `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert, on github), `release` (on github and gitlab), or `deployment` (on github) |
+| `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high`. for a deployment, it is its environment, such as `production`. a release has none |
+| `when` | `opened` picks the items opened in the period, which is the default. for a release that’s when it was published, and for a deployment when it was created. `merged` picks the pull requests merged in it. `open` and `dismissed` pick [findings](#findings) |
 | `into` | only pull requests into this branch. give a branch name, or `default branch` for the default branch of each repository |
-| `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**` |
+| `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**`. azure devops’ files aren’t read, so there every pull request is `cannot tell` |
 
 with more than one of `label`, `into`, and `paths`, an item has to match all of
 them. the output then has one number for what is left after all of them, such
@@ -59,8 +59,11 @@ as `63 read, 6 into default branch and touching src/auth/**`.
 ### writing a step
 
 a step names an event and says when it has to happen. the events are the ones
-listed in [reading the record](record.md): `comment`, `closed`, `approval`,
-`merge`, `check passed`, and so on.
+listed in [reading the
+record](record.md#tickets-pull-requests-findings-releases-and-deployments):
+`comment`, `closed`, `approval`, `merge`, `check passed`, and so on. divinate
+doesn’t refuse a word it doesn’t know there, so a misspelt event is one that
+never happened.
 
 | key | meaning |
 |---|---|
@@ -68,18 +71,19 @@ listed in [reading the record](record.md): `comment`, `closed`, `approval`,
 | `event` | the event that has to happen. a list such as `[closed, dismissed]` means any one of them |
 | `by` | `someone else` means anyone but the person who opened the item, bots included. `another person` leaves the [bots](#people-and-bots) out. a list of account names such as `[alice, bob]` means one of them (and still not the person who opened the item) |
 | `named` | one such event for each of these names. this is how you ask for a ci check by its name |
-| `within` | how long after the item was opened, such as `7d` or `12h` |
+| `within` | how long after the item was opened, in days or hours, such as `7d` or `12h`. releases and deployments aren’t opened, so it’s `cannot tell` for them |
 | `before` | the event it has to come before, such as `merge` |
-| `after` | the event it has to come after, such as `commit` |
+| `after` | the event it has to come after, such as `commit`. the last one counts, and an item without one passes this part |
 | `at least` | how many times it has to happen, each time by a different person. the default is once |
-| `linked` | look for the event on a linked item of this kind. `linked: change` on a ticket means the pull request that closes it |
+| `linked` | look for the event on a linked item of this kind. `linked: change` on a ticket means the pull requests that close it. when there are several, the worst result counts. it doesn’t work the other way round, from a pull request to its ticket |
 | `of` | `required checks` asks for the event once for every check the branch requires |
 | `ref` | where the rule comes from, such as “ssdlc 4.2”. it’s printed below the results |
 
-a step can have `within` or `before`, but not both.
+a step can have `within` or `before`, but not both. `named` can’t be combined
+with `within`, `at least`, or `of`.
 
 five kinds of step ask for something other than an event, and are written
-without `event`:
+without `event` and without the keys that say when, by whom, or how often:
 
 | key | meaning |
 |---|---|
@@ -89,10 +93,11 @@ without `event`:
 | `commit` | the commit the release was made from, or the deployment deployed, is where these words say |
 | `build` | the runs that built the release’s attached files ended as these words say. with `asset`, only the files that match count |
 
-a few of these are easier to understand in an example. this one is about pull
-requests: each one merged into a default branch needs as many approvals as the
-branch requires, the approvals have to be given after the last commit, and
-every required check has to pass before the merge.
+the last four are explained under [releases](#releases). a few of the others are
+easier to understand in an example. this one is about pull requests: each one
+merged into a default branch needs as many approvals as the branch requires, the
+approvals have to be given after the last commit, and every required check has to
+pass before the merge.
 
 ```yaml
 process: merged changes
@@ -115,20 +120,27 @@ steps:
 
 `at least: required` takes the number from the review policy of the branch,
 so the same file works for a repository that wants one approval and one that
-wants two. you can also write a number. `after: commit` together with `before:
-merge` means the approval has to come after the last commit before the merge,
-which catches the pull request that was approved and then changed. an approval
-only counts while it stands: it’s gone when the reviewer asks for changes
-later or takes it back, or when someone dismisses it.
+wants two. when several rules apply to the branch, the highest number counts. if
+the branch requires no approval at all, the step is `kept` without one, so add a
+[branch rule](#branch-rules) with `approvals: 1` to catch that. you can also
+write a number.
+
+`after: commit` together with `before: merge` means the approval has to come
+after the last commit before the merge, which catches the pull request that was
+approved and then changed. an approval only counts while it stands: it’s gone
+when the reviewer asks for changes later or takes it back, or when someone
+dismisses it. on gitlab, it’s only gone when the reviewer takes it back, and
+[sources](sources.md#gitlab) says why.
 
 `of: required checks` looks up which checks the branch requires and asks for
 a `check passed` for each of them by name. if the branch requires none, the
-step is `n/a`. it can’t be combined with `within` or `at least`.
+step is `n/a`. it can’t be combined with `within` or `at least`. some required
+checks on gitlab and azure devops can’t be matched yet and always make the step
+`broken`. [sources](sources.md#gitlab) lists them.
 
-here is one that puts several of the newer pieces together. pull requests that
-change the ci workflows are the sensitive ones in many repositories, so this
-rule only looks at those, and wants a review and a passing check called
-`success` on each:
+the next one uses `paths` and `named`. pull requests that change the ci
+workflows are the sensitive ones in many repositories, so this rule only looks
+at those, and wants a review and a passing check called `success` on each:
 
 ```yaml
 process: workflow changes
@@ -184,7 +196,8 @@ steps:
 
 an account the platform says is a bot’s never counts. when the platform
 doesn’t say which of the two an account is, the step is `cannot tell`, unless
-the answer is the same either way:
+the answer is the same either way. on azure devops, that means the step is never
+`kept`:
 
 | | github | gitlab | azure devops |
 |---|---|---|---|
@@ -202,8 +215,9 @@ to divinate. to rule that out, agents need accounts of their own.
 `paths`, `named`, `label`, and `asset` take patterns. `*` stands for any
 number of characters and `?` for one. in `paths`, a `*` stops at a `/`, and
 `**` goes across directories, so `src/*.rs` matches `src/main.rs` and
-`src/**` matches everything below `src`. a pattern that starts with `*` has to
-be in quotes, because yaml gives a leading `*` a meaning of its own.
+`src/**` matches everything below `src`. upper and lower case matter. a pattern
+that starts with `*` has to be in quotes, because yaml gives a leading `*` a
+meaning of its own.
 
 ### releases
 
@@ -235,6 +249,14 @@ github:cyberwitchery/sbom-diff release v0.11.0  kept           broken
 ...
 ```
 
+azure devops’ releases aren’t read, so there the whole check is `cannot tell`.
+
+a release also has one event, `published`, so `event: published` with `by:
+[alice, bob]` is `kept` when one of them cut the release. when someone else did,
+the step is `pending` and not `broken`, so look at those as well.
+
+#### attestations
+
 a step can also ask whether an attached file has an attestation, which says
 how the file was built. this rule wants build provenance for a tarball of
 every release:
@@ -263,6 +285,8 @@ by a version of divinate that didn’t. divinate doesn’t check the signatures 
 attestations: `kept` means the platform holds an attestation that claims
 provenance for the file, not that the claim was verified.
 
+#### the commit of a release
+
 a step can ask where the commit a release was made from is. this rule wants
 every release made from a commit that went through a protected branch:
 
@@ -282,16 +306,21 @@ steps:
 | `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | not read | not read |
 
 the branches read are the default branch and the branches the changes of the
-period go into. the step is kept when one of them is protected and holds the
-commit. it is broken when a branch read holds the commit, every branch read
-was compared with it, and none of those that hold it is protected. it is
-`cannot tell` when no branch read holds the commit, since it may be on a
-branch the collection didn’t read; when the commit couldn’t be read; when no
-protected branch is known to hold it and a comparison or a branch’s
-protection couldn’t be read; when the platform doesn’t read the commit; or
-when the collection was made by a version of divinate that didn’t. whether a branch holds the commit is as of the
-collection: a branch that is later reset no longer holds it, and one the
-commit is merged into later does.
+period go into. the step is
+
+- **kept** when one of them is protected and holds the commit.
+- **broken** when a branch read holds the commit, every branch read was
+  compared with it, and none of those that hold it is protected.
+- **cannot tell** when no branch read holds the commit, since it may be on a
+  branch the collection didn’t read; when the commit couldn’t be read; when no
+  protected branch is known to hold it and a comparison or a branch’s
+  protection couldn’t be read; when the platform doesn’t read the commit; or
+  when the collection was made by a version of divinate that didn’t.
+
+whether a branch holds the commit is as of the collection: a branch that is
+later reset no longer holds it, and one the commit is merged into later does.
+
+#### the runs that built a release
 
 a step can ask how the runs that built a release’s attached files ended. this
 rule wants every tarball of a release built by a run that succeeded:
@@ -332,9 +361,6 @@ inside it that built the file: a run whose build job succeeded but that a
 later job failed or cancelled is broken. like `attestation`, it relies on
 what the provenance claims; its signature isn’t checked.
 
-a release also has one event, `published`, so `event: published` with `by:
-[alice, bob]` checks that only certain people cut releases.
-
 ### deployments
 
 every deployment to production was approved by someone other than whoever
@@ -354,8 +380,10 @@ steps:
 a deployment has two kinds of event: `deployed`, when it was created and by
 whom, and `approval`, one per review of the run that made it that approved its
 environment, by the reviewer. a rejected or pending review is not an approval,
-and nor is a review for another environment. `by: someone else` leaves out an
-approval by whoever created the deployment.
+and nor is a review for another environment. `by` always leaves out whoever
+created the deployment, also with a list of names. that’s right for an approval,
+but it means that a step can’t ask who deployed: `event: deployed` with a `by` is
+always `broken`.
 
 | platform | what it reads |
 |---|---|
@@ -366,13 +394,13 @@ approval by whoever created the deployment.
 the outcomes:
 
 - **kept** when there is such an approval.
-- **broken** when the deployment ran and there isn’t.
+- **broken** when there isn’t, and the deployment ran or never had to wait.
 - **pending** when the deployment was still waiting to run when it was read.
 - **n/a** when it waited and never ran, for example because a reviewer
   rejected it.
-- **cannot tell** when no status names a run, the statuses name something that
-  isn’t a github actions run of the repository, the statuses or the run’s
-  reviews couldn’t be read, or the platform doesn’t read deployments.
+- **cannot tell** when no status names a run, the statuses name more than one or
+  something that isn’t a github actions run of the repository, the statuses or
+  the run’s reviews couldn’t be read, or the platform doesn’t read deployments.
 
 a review names the run and the environment, not the deployment. when one run
 makes several deployments to the same environment, an approval counts for each
@@ -418,11 +446,14 @@ steps:
     event: approval
     by: someone else
 $ divinate check deployments.yaml
+...
+
 item                                                                                   approved by someone else
 github:cyberwitchery/alembic-sot-plugins deployment 6735549168 to pypi-netbox-alembic  broken
 github:cyberwitchery/alembic-sot-plugins deployment 6744426877 to pypi-netbox-alembic  broken
 github:cyberwitchery/alembic-sot-plugins deployment 7329790125 to pypi-netbox-alembic  broken
 github:cyberwitchery/alembic-sot-plugins deployment 8311710300 to pypi-netbox-alembic  broken
+...
 ```
 
 ### findings
@@ -439,6 +470,10 @@ steps:
     event: [closed, dismissed]
     within: 30d
 ```
+
+`label: high` leaves out `critical`, so write `[critical, high]` if you mean
+both. a code scanning alert that has no security severity has the severity of its
+rule, such as `error`. a secret has none, so any `label` leaves it out.
 
 this looks at the alerts opened in the period. an alert that was opened
 before it and never fixed isn’t among them, however long it has been open. add
@@ -457,8 +492,9 @@ steps:
     within: 30d
 ```
 
-`within` still counts from when the alert was opened, so an old alert that is
-still open is `broken`, and so is one that was fixed late in the period.
+`within` still counts from when the alert was opened, so an alert that has been
+open for more than 30 days is `broken`, and so is one that took longer than that
+to fix.
 
 `when: dismissed` picks the alerts that were dismissed in the period, to ask
 who did it:
@@ -475,15 +511,18 @@ steps:
 ```
 
 an alert that dependabot dismissed by a rule was dismissed by nobody, so it is
-`broken` here. a secret that was resolved for any reason but `revoked` counts
-as dismissed.
+`broken` here. a secret that was resolved as a false positive, as “won’t fix”, or
+as used in tests counts as dismissed.
 
 when one of the scanners isn’t set up, a line that starts with `note:` below
 the number of findings says so. the results are then about the other scanners.
+but when the alerts of one of them couldn’t be read, the whole check is `cannot
+tell`, so use a token that may read all three.
 
-github only. a collection made before divinate recorded which alerts were
-open answers `cannot tell` for both, and so does one a pack made, unless the
-pack records a `backlog`.
+of the platforms divinate reads itself, only github has findings. a
+[pack](packs.md) can record them too. `when: open` and `when: dismissed` answer
+`cannot tell` for a collection that a pack made without recording a `backlog`,
+and for one from before divinate recorded which alerts were open.
 
 ## branch rules
 
@@ -533,8 +572,13 @@ doesn’t break `admins included`, but it does break `nobody may bypass`. a
 ruleset that blocks force pushes keeps `force pushes blocked` even if someone
 may bypass it, so ask for `nobody may bypass` as well when that matters. a
 branch that requires no review has no `stale approvals dismissed` on any
-platform. a setting the platform does not record is
-`cannot tell`.
+platform. a setting the platform does not record is `cannot tell`.
+
+`approvals` and `checks` take the `review policy` and `required checks` rows as
+they are, even when only a part of them could be read. so when the token can’t
+read github’s branch protection, a rule can say `broken` although branch
+protection asks for enough. look at `divinate show` before you rely on such a
+result: the row then has a note that more may be required.
 
 `without: bypass` asks that nobody went around the branch’s rules in the
 period, such as an admin who merged without the required review. it is about
@@ -542,13 +586,18 @@ what was done, and `setting: nobody may bypass` about what is allowed.
 divinate reads bypasses on github and azure devops. github keeps them for a
 month, so in a collection whose period starts more than 28 days before it was
 made, the rule is broken when a bypass is found and `cannot tell` when none
-is. azure devops says whether the completion of a pull request was a bypass,
-but not whether a push was. so when the branch was updated without a pull
+is. the default period of 90 days is such a one, so collect with a later `--from`
+to get a `kept`. azure devops says whether the completion of a pull request was a
+bypass, but not whether a push was. so when the branch was updated without a pull
 request in the period and no bypass is found, the rule is `cannot tell`.
 
+only github tells a force push from any other. on gitlab and azure devops it is a
+`push`, so `without: force push` alone is always kept there. write `without:
+[push, force push]`.
+
 the rules are checked for every branch in the collection, which means the
-default branch of each repository and every branch a pull request was merged
-into.
+default branch of each repository and every other branch a pull request of the
+period goes into. on gitlab, only the branches something was merged into count.
 
 ## numbers
 
@@ -643,7 +692,12 @@ iso/iec 27001:2022
 
 a requirement with `no rule` is one you listed and have nothing for yet.
 divinate doesn’t turn this into a verdict on the requirement. it shows what
-you have, and whoever signs off decides whether that’s enough.
+you have, and whoever signs off decides whether that’s enough. the list isn’t
+printed with `--all` or `--last`.
+
+steps, branch rules, `overall`, and `measures` can all have `maps`. the framework
+and the requirement have to be listed under `frameworks`, or divinate refuses the
+file.
 
 you can check several definitions in one run (`divinate check a.yaml
 b.yaml`). when they name the same framework, the list at the end covers all
@@ -675,7 +729,7 @@ every step and every rule gets one of five results:
 | broken | it didn’t happen, or it happened too late. the output says which |
 | pending | it can still happen: the deadline hasn’t passed, or the item is still open |
 | cannot tell | divinate is missing something it needed, and the output says what |
-| n/a | the step doesn’t apply to this item, such as a review step on a ticket that has no pull request |
+| n/a | the step doesn’t apply to this item, such as a review step on a ticket that has no pull request, or a step with `before: merge` on a pull request that was closed without one |
 
 `cannot tell` is what you get when the collection has a
 [gap](record.md#gaps) where the answer would be. a token without permission to
@@ -700,7 +754,8 @@ github:cyberwitchery/divinate · as of 2026-11-24T17:23:42Z
   no direct updates  1 kept, 1 broken
 ```
 
-the collection has two branches, so each rule has two results.
+(this run was made with three of the five rules in the file.) the collection has
+two branches, so each rule has two results.
 [sources](sources.md#every-repository-of-an-organisation) has a loop that
 collects every repository of an organisation.
 
@@ -708,10 +763,11 @@ collects every repository of an organisation.
 oldest first, so you can see whether things are getting better.
 
 `--json` prints the results for a script. you get one report, or a list of
-them with `--all` or `--last`. each report has the repository, the time of the
-collection, what was picked, and a row per item and per branch. a result looks
-like `{"outcome": "broken", "reason": "..."}`, and the outcomes are `kept`,
-`broken`, `pending`, `cannot_tell`, and `not_applicable`.
+them with `--all` or `--last`. when you check several definitions at once, you
+get a list with one of these for each definition. each report has the repository,
+the time of the collection, what was picked, and a row per item and per branch. a
+result looks like `{"outcome": "broken", "reason": "..."}`, and the outcomes are
+`kept`, `broken`, `pending`, `cannot_tell`, and `not_applicable`.
 
 ## good to know
 
@@ -719,11 +775,16 @@ like `{"outcome": "broken", "reason": "..."}`, and the outcomes are `kept`,
   accounts counts as two people.
 - `within` counts from the moment the item was opened. a ticket that got its
   `security` label a week after it was opened has already used up that week.
-- `check passed` looks at the checks on the last commit of the pull request.
+- `check passed` looks at the checks on the last commit of the pull request. on
+  gitlab, a check called `pipeline` can also be from an earlier commit, so add
+  `after: commit`.
 - labels are the ones the item has at the time of the collection. divinate
-  doesn’t know when a label was added.
-- a list of accounts in `by` uses the account names as the platform spells
-  them, without the `github:` in front. upper and lower case don’t matter.
+  doesn’t know when a label was added. on azure devops, they are the tags.
+- `by` takes a list, even for one account: `by: [alice]`. it uses the account
+  names as the platform spells them, without the `github:` in front, and on azure
+  devops they are email addresses. upper and lower case don’t matter.
+- `by` leaves out whoever opened the item, also with a list of names. with
+  `linked: change`, that’s whoever opened the pull request, not the ticket.
 - without `into`, `when: merged` picks the pull requests merged into any
   branch.
 - `required` uses the branch settings as they were at the merge, as far as the

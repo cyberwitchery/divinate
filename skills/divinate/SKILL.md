@@ -7,9 +7,9 @@ description: Read how a team develops and releases software from GitHub, GitLab,
 
 divinate copies facts about a repository out of github, gitlab, or azure
 devops into a local directory: branch settings, tickets, pull requests,
-reviews, ci results, branch updates, and scanner alerts. you then write the
-user’s rule as a small yaml file, and `divinate check` says for every ticket
-or pull request whether the rule held.
+reviews, ci results, branch updates, releases, deployments, and scanner alerts.
+you then write the user’s rule as a small yaml file, and `divinate check` says
+for every ticket or pull request whether the rule held.
 
 the user will often pass your answer on to someone else, such as an auditor
 or a customer. so the most important part of this job is to report what
@@ -54,7 +54,9 @@ some more things to keep in mind:
 | does the branch require review? how many approvals? | the `review policy` row, or a `branches` rule with `approvals` |
 | does the branch require ci checks? | the `required checks` row, or a rule with `checks` |
 | did anyone push to the branch directly? | a rule with `without: [push, force push]` |
-| did anyone go around the branch’s rules? | a rule with `without: bypass` (github and azure devops) |
+| did anyone go around the branch’s rules? | a rule with `without: bypass` (github and azure devops). on github it can only be `kept` when the period starts at most 28 days before the collection |
+| may anyone go around the branch’s rules? | a rule with `setting: nobody may bypass`, or `setting: admins included` for admins only (github) |
+| are force pushes blocked? are approvals dropped when new commits come in? | a rule with `setting: force pushes blocked` (github and gitlab) or `setting: stale approvals dismissed` |
 | was every pull request into the default branch approved by someone else before the merge? | steps on `kind: change`, `when: merged`, `into: default branch` |
 | did a person approve it, and not only a bot? | the same step with `by: another person` |
 | were there as many approvers as the branch requires? | the same step with `at least: required`, or a number |
@@ -62,14 +64,18 @@ some more things to keep in mind:
 | did every required check pass before the merge? | `event: check passed`, `of: required checks`, `before: merge` |
 | were tickets with a label answered or closed in time? | steps on `kind: ticket` with `label` and `within` |
 | was the fix for a ticket reviewed? | a step with `linked: change` |
-| were scanner alerts handled in time? | steps on `kind: finding` (github only) |
+| were scanner alerts handled in time? | steps on `kind: finding` with `when: open` (github only) |
+| who set a scanner alert aside? | `kind: finding`, `when: dismissed`, and a step with `event: dismissed` and `by: [account, ...]` (github only) |
 | did a named ci job (a secret scan, say) pass before the merge? | `event: check passed` with `named: [job]` and `before: merge` |
-| were changes to sensitive files approved by certain people? | `items.paths` with a pattern, and a step with `by: [account, ...]` |
+| were changes to sensitive files approved by certain people? | `items.paths` with a pattern, and a step with `by: [account, ...]` (github and gitlab) |
 | does every pull request carry one of a set of labels? | a step with `label: [...]` |
-| does every release have an sbom or a signature attached? | steps on `kind: release` with `asset: '<pattern>'` |
+| does every release have an sbom or a signature attached? | steps on `kind: release` with `asset: '<pattern>'` (github and gitlab) |
+| was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance`, `build: succeeded`, or `commit: on a protected branch` (github only) |
+| did only certain people publish releases? | `kind: release` with `event: published` and `by: [account, ...]`. a release that someone else published shows up as `pending`, not `broken`, so list those as well |
+| was every deployment to an environment approved? | `kind: deployment` with `label: <environment>` and `event: approval` (github only) |
 | how long does it take to close a ticket? what share was reviewed? | `measures` with `from`/`to`, or `share: <step>` |
 | is a checklist in the description filled in, or anything else that needs reading text? | a pack, if one is configured in `divinate.yaml`: `divinate pack <name>` |
-| what changed in the settings since last time? | `divinate ledger`, rows marked `▣` |
+| what changed in the settings since last time? | `divinate ledger`, rows marked `▣`. on github, the `rules history` row also has the changes to rulesets in the period |
 
 if a part of the question isn’t in this table, tell the user that divinate
 doesn’t cover it. whether a review was thorough, for example, is something a
@@ -84,7 +90,13 @@ glab auth status       # gitlab, or GITLAB_TOKEN
 az account show        # azure devops, or AZURE_DEVOPS_EXT_PAT
 ```
 
-read access is enough. divinate never changes anything on the platform.
+read access is enough for most rows, and divinate never changes anything on the
+platform. on github, scanner alerts, branch protection, bypasses, and the history
+of rulesets need more. `docs/sources.md` in the divinate repository says what.
+
+if the current directory has a `divinate.yaml` that came with someone else’s
+repository, read it before you run divinate there. it names programs that
+divinate starts.
 
 ## step 3: collect
 
@@ -104,7 +116,9 @@ divinate collect azure:ORGANISATION/PROJECT
 - a busy repository can take a few minutes. on gitlab you may see `rate
   limited; waiting N seconds`, which is normal.
 - `--no-files` skips the files of each pull request. use it when the user
-  doesn’t want diffs stored, and nothing asks about `paths`.
+  doesn’t want diffs stored, and nothing asks about `paths`. on github, one diff
+  is stored even then: the one between a branch and the commit of a release or
+  deployment that isn’t on it.
 - everything goes to `evidence/` in the current directory, or to `--state
   <path>`. each run adds a collection.
 
@@ -136,34 +150,43 @@ branches:
     without: [push, force push]
 ```
 
-- `items.kind` is `ticket`, `change`, `finding`, or `release`. `label` narrows
-  it down. `when` is `opened` (the default) or `merged`, and for findings also
-  `open` (open at some time in the period, whenever it was opened) or
-  `dismissed`. use `open` when the user asks about overdue alerts. `into` keeps
-  only pull requests into one branch, given by name or as `default branch`.
-  `paths` keeps only pull requests that touch a matching file.
+- `items.kind` is `ticket`, `change`, `finding`, `release`, or `deployment`.
+  `label` narrows it down. for a finding that’s the severity, and for a
+  deployment the environment. `when` is `opened` (the default) or `merged`, and
+  for findings also `open` (open at some time in the period, whenever it was
+  opened) or `dismissed`. use `open` when the user asks about overdue alerts.
+  `into` keeps only pull requests into one branch, given by name or as `default
+  branch`. `paths` keeps only pull requests that touch a matching file.
 - a step needs a `name` and an `event`. the events are `comment`, `closed`,
-  `reopened`, `dismissed`, `approval`, `changes requested`, `merge`, `check
-  passed`, and `check failed`. a list means any one of them.
+  `reopened`, `dismissed`, `approval`, `changes requested`, `approval withdrawn`,
+  `commit`, `merge`, `check passed`, `check failed`, `published`, and `deployed`.
+  a list means any one of them. divinate doesn’t refuse a misspelt event, it just
+  never finds one, so check the spelling.
 - `by: someone else` excludes the author of the item, and counts bots. `by:
   another person` excludes bots too. use it when the user asks for a human
   review. `by: [alice, bob]` asks for one of these accounts, also excluding the
-  author.
+  author. it’s a list even for one account.
 - `named: [build, sast]` asks for one event per name, which is how to ask
   for ci checks by name.
 - a step with `label:` or `asset:` instead of `event:` asks for a label on
-  the item, or a file attached to a release.
+  the item, or a file attached to a release. `attestation:`, `build:`, and
+  `commit:` also replace `event:`, on a release from github. none of them goes
+  with `by`, `within`, `before`, `after`, `at least`, `of`, or `named`.
 - patterns use `*` and `?`. quote a pattern that starts with `*`.
 - `uses: <pack>/<check>` hands the judging to a pack. packs are declared in
   `divinate.yaml`. only use a pack the user has configured there.
 - `at least: 2` asks for two events by different people, and `at least:
-  required` for as many as the branch requires.
+  required` for as many as the branch requires. if the branch requires none, the
+  step is `kept` without an approval, so add a branch rule with `approvals: 1`.
 - `after: commit` only counts events after the last commit.
 - `of: required checks` asks for one event per check the branch requires.
 - `within: 7d` (or `12h`) counts from when the item was opened.
 - `before: merge` says the event has to come before the merge.
+- `within` doesn’t go with `before`, `named` not with `within`, `at least`, or
+  `of`, and `of` not with `within` or `at least`.
 - `linked: change` looks at the pull requests that close a ticket.
-- a branch rule has exactly one of `approvals`, `checks`, and `without`.
+- a branch rule has exactly one of `approvals`, `checks`, `without`, and
+  `setting`.
 - `maps` on a rule names a requirement of a framework declared under
   `frameworks`, with `strength: full` or `partial` and an optional
   `limitation`. the output then lists each requirement with its rules.
@@ -220,7 +243,15 @@ things that can affect an answer:
   doesn’t count. an approval given before a later commit does count, unless
   the step says `after: commit`.
 - `required` uses the branch settings from the first collection after the
-  merge. with a single collection, that means today’s settings.
+  merge. with a single collection, that means today’s settings. github’s rulesets
+  are the exception when the token can read their history: then it’s the version
+  from the time of the merge.
+- a branch rule with `approvals` or `checks` can say `broken` when only a part of
+  the settings could be read. look at the `review policy` and `required checks`
+  rows in `divinate show`. if there’s a `note:` that more may be required, report
+  the result as could not be established, and quote the note.
+- on gitlab, a check called `pipeline` counts even if it ran on an earlier commit,
+  unless the step says `after: commit`.
 - without `into`, `when: merged` covers pull requests merged into any branch.
 
 finish with the parts of the question divinate doesn’t cover, if there are
@@ -229,25 +260,29 @@ any.
 ## step 7: handing the directory over
 
 ```sh
-divinate verify      # offline: checks that evidence/ is complete and unchanged
+divinate verify      # offline: checks that every collection still matches its responses
 ```
 
 `evidence/` contains what the platform returned: ticket and pull request
-texts, comments, account names (email addresses on azure devops), and scanner
-alerts. ask the user before you commit, upload, or share it, and always copy
-the whole directory.
+texts, comments, diffs, account names (email addresses on azure devops), the
+email addresses of commit authors, and scanner alerts, which include the secrets
+that github’s secret scanning found. ask the user before you commit, upload, or
+share it, and always copy the whole directory.
 
-`verify` shows that the directory is intact. the directory isn’t signed, so
-if the user wants to give it to someone who has no reason to trust them,
-suggest that this person runs `divinate collect` themselves with read access.
+`verify` doesn’t notice when a whole collection is missing, so say how many there
+are. to have the collections of a pack checked in full, run `divinate --config
+divinate.yaml verify`. the directory isn’t signed, so if the user wants to give it
+to someone who has no reason to trust them, suggest that this person runs
+`divinate collect` themselves with read access.
 
 ## when something goes wrong
 
 | what you see | what to do |
 |---|---|
 | `divinate: command not found` | `cargo install --path <divinate checkout>` |
-| `cannot read "…"; a scope is one of: …` | the scope is misspelled, or the platform isn’t supported |
-| `no credential found` | log in with `gh`, `glab`, or `az`, or set the variable |
+| `cannot read "…"; a scope is one of: …` | the scope is misspelled, the platform isn’t supported, or it’s the scope of a pack that isn’t in the `divinate.yaml` divinate reads |
+| `no credential found` | log in with `gh`, `glab`, or `az`, or set the variable. azure devops is read without one, and then has many gaps |
+| `evidence/collections: No such file or directory` | nothing was collected in this directory. change to the right one, or pass `--state <path>` |
 | rows with `gap: permission denied` or `gap: not authenticated` | the token can’t read them. collect with one that can, or report the gap |
 | `rate limited; waiting N seconds` | normal on gitlab. let it run |
 | a check says `cannot tell` | the reason names what’s missing |

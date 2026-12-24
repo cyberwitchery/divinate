@@ -13,7 +13,8 @@ evidence/
 ```
 
 files are only ever added. a collection points to the transcripts it was built
-from, so always copy the directory as a whole.
+from, so always copy the directory as a whole. nothing in it says how many
+collections there should be.
 
 everything is json. the formats can still change between versions.
 
@@ -24,28 +25,37 @@ everything is json. the formats can still change between versions.
   "id": "col_6005c5db32e5a3a13363",
   "contents": {
     "tool": "divinate/0.0.1",
-    "derivation": "6",
+    "derivation": "20",
     "scope": "github:cyberwitchery/divinate",
     "started_at": "2026-11-24T17:21:38Z",
     "completed_at": "2026-11-24T17:23:42Z",
     "transcripts": ["acq_331acd61b8e91d794a93"],
-    "entities": [],
-    "statements": [],
-    "relations": []
+    "entities": ["..."],
+    "statements": ["..."],
+    "relations": ["..."]
   }
 }
 ```
 
-the id is a checksum of the contents. a collection that a
-[pack](packs.md) read also has `"pack": {"name": "osv", "version": "0.1.0"}`.
+(the example leaves out what is in the lists, and all but one transcript.)
+
+the id is `col_` and the first 20 characters of a sha-256 checksum of
+`contents`, written as json without spaces. a transcript’s id is made the same
+way, with `acq_`.
+
 `derivation` is the version of the code that turned the responses into the
-three lists below. `divinate verify` can
-rebuild a collection when its own version is the same.
+three lists below. `divinate verify` can rebuild a collection when its own
+version is the same. a collection that a [pack](packs.md) read also has
+`"pack": {"name": "osv", "version": "0.2.0"}`, and for that one `verify` needs
+the same version of the pack instead. `relations` is left out when there are
+none.
 
 ### entities
 
-an entity is a thing divinate knows about: a repository, a branch, a person,
-a ticket, a pull request, or something that happened.
+an entity is a thing divinate knows about: a repository, a branch, an account,
+a ticket, a pull request, a finding, a release, a deployment, or something that
+happened. a ticket or pull request that was only mentioned somewhere is an
+entity too, with no statements about it.
 
 ```json
 {
@@ -61,13 +71,15 @@ a ticket, a pull request, or something that happened.
 
 | field | meaning |
 |---|---|
-| `uid` | the host, the kind, and the platform’s own id. it stays the same when the thing is renamed, so use it to join |
-| `class` | `scope`, `actor`, `work_item`, `event`, `product`, or `rule` |
+| `uid` | the host, the kind, and the platform’s own id. it stays the same when the thing is renamed, so use it to join. a branch has no id of its own, so its `uid` is made of the repository’s id and its name |
+| `class` | `scope`, `actor`, `work_item`, `event`, `product`, or `rule`. none of the built-in platforms has a `rule` |
 | `kind` | divinate’s word, the same on every platform: `ticket`, `change`, `approval`, ... |
-| `native_kind` | the platform’s word, such as `code scanning alert`. for an actor, `user` is a person’s account, `bot` is a program’s, and `account` is one the platform didn’t say either of |
-| `name` | what `show` prints |
-| `parent` | the entity it belongs to. for an event, the ticket or pull request it happened on |
+| `native_kind` | the platform’s word, such as `code scanning alert`. for an actor, `user` is a person’s account, `bot` is a program’s, and `account` is one the platform didn’t say either of. azure devops also has `group`. for an event, it repeats `kind` |
+| `name` | what `show` prints. a check event has the name of the check, and any other event its `uid` |
+| `parent` | the entity it belongs to. for an event, what it happened to: a ticket, a pull request, a finding, a release, a deployment, or a branch |
 | `occurred_at` | for events, when it happened |
+
+a merge is two events, one on the pull request and one on the branch.
 
 ### statements
 
@@ -86,12 +98,17 @@ statement.
 ```
 
 `aspect` is the name of the row, `value` is what the platform said, and
-`transcripts` lists the responses the value was taken from. a
-[gap](record.md#gaps) has `"reading": "gap"` and a `reason` where the value
-would be. a `note` appears when the value is only part of the picture.
+`transcripts` lists the responses the value was taken from. `digest` is a
+sha-256 checksum of the value, and `show` and `ledger` compare it to find out
+what changed. a [gap](record.md#gaps) has `"reading": "gap"` and a `reason`
+instead of the value and its digest. a `note` appears when the value is only part
+of the picture.
 
 lists are statements too. they have a `population` that says what is listed
-and for which period, and the value holds the `uid` of each member:
+and for which period, from `from` up to but not including `until`. a list of
+things that simply exist, such as the repositories of an organisation, has no
+`interval`. the value holds the `uid` of each member. (this example leaves out
+`digest` and `transcripts`.)
 
 ```json
 {
@@ -106,9 +123,10 @@ and for which period, and the value holds the `uid` of each member:
 }
 ```
 
-each ticket, pull request, finding, and release has two statements of its
-own. the first has the aspect `ticket`, `change`, `finding`, or `release`, and
-holds its state. for a pull request:
+#### tickets, pull requests, and findings
+
+each of them has two statements of its own. one has the aspect `ticket`,
+`change`, or `finding`, and holds its state. for a pull request:
 
 ```json
 {
@@ -127,8 +145,31 @@ holds its state. for a pull request:
 ```
 
 `paths` are the files a pull request touches (the example leaves some out).
-it is `null` when divinate couldn’t read them. a release has the aspect
-`release` and looks like this:
+it is `null` when divinate couldn’t read them or was told not to, and it isn’t
+there on azure devops, where they aren’t read. a ticket has the same fields
+except `paths` and the two about the target branch, and a `description` is left
+out when there is none. a finding’s label is its severity.
+
+the other statement has the aspect `events` and lists the events that happened
+to it. when a part of them couldn’t be read (say the ci results, while the
+reviews could), its value has an `unread` entry with the kinds of event that
+are missing and the reason:
+
+```json
+{
+  "members": ["github.com/event/reviewed/6488350997"],
+  "unread": {
+    "check passed": "permission denied: HTTP 403: Resource not accessible by integration",
+    "check failed": "permission denied: HTTP 403: Resource not accessible by integration"
+  }
+}
+```
+
+releases and deployments have an `events` statement as well.
+
+#### releases
+
+the statement with the aspect `release` looks like this:
 
 ```json
 {
@@ -146,8 +187,11 @@ it is `null` when divinate couldn’t read them. a release has the aspect
 }
 ```
 
-a github release has a third statement, with the aspect `attestations`. it
-holds what github’s artifact attestations say about each attached file:
+on gitlab, a file only has its `name` and the `kind` of its link, and
+`prerelease` is `null`.
+
+a github release also has a statement with the aspect `attestations`. it holds
+what github’s artifact attestations say about each attached file:
 
 ```json
 {
@@ -189,7 +233,7 @@ there for slsa provenance v1; any other attestation has only its
 `predicate_type` and `subjects`. the signatures of the attestations are not
 checked: the record says what they claim, not that the claim is genuine.
 
-a github release has a fourth statement, with the aspect `commit`. it holds
+a github release has another statement with the aspect `commit`. it holds
 the commit the release’s tag points to, through any annotated tags, and for
 each branch the collection read whether its history holds that commit:
 
@@ -207,11 +251,11 @@ each branch the collection read whether its history holds that commit:
 `gap` with the reason instead, and the statement a note that names it. when
 the commit itself couldn’t be read (the tag is gone, the answer was a 403 or a
 5xx, the tag points to something other than a commit, or through more than
-four annotated tags), the whole statement is a gap with the reason. whether a
-branch is protected is in that branch’s own statements, which the `branch`
-entity names.
+four annotated tags), the whole statement is a gap with the reason. to see
+whether a branch is protected, look at the statements about the `uid` in
+`branch`.
 
-a github release has a fifth statement, with the aspect `build`. it holds, for
+the last statement of a github release has the aspect `build`. it holds, for
 each attached file, the runs its provenance attestations name and how each
 ended, as github answered when the run was read:
 
@@ -254,6 +298,8 @@ different runs give two entries. the statement has a note naming every file
 with a gap. `head_sha` is the commit the run built, which a rule can compare
 with the `commit` statement’s.
 
+#### deployments
+
 a github repository has a `deployments` statement listing the deployments
 created in the period. each one has a statement with the aspect `deployment`,
 as github answered when it was read, with its statuses oldest first:
@@ -293,13 +339,21 @@ a deployment’s `events` statement has `deployed`, at `created_at` by its
 creator, and one `approval` per approved review, by its reviewer and without
 a time. when the reviews aren’t known, `unread` says why for `approval`.
 
-the second has the aspect `events` and lists the events that happened to it.
-when a part of them couldn’t be read (say the ci results, while the reviews
-could), its value has an `unread` entry with the kinds of event that are
-missing and the reason.
+#### branches
 
-each branch has a statement with the aspect `bypass list`. it holds who may go
-around the rules of the branch, by the rule that lets them:
+each branch has a statement for each of these aspects that its platform has.
+[reading the record](record.md#rows-about-a-branch) says which one has which.
+
+| aspect | value |
+|---|---|
+| `review policy` | `branch`, and `requirements` with the `source` and the `required_approvals` of each. gitlab also has the project’s approval `settings` |
+| `required checks` | `branch`, and `checks` with the `context` (the name of the check) and the `source` of each |
+| `branch protection` | `branch`, and `protected`, which is true or false. github adds its `settings`, and gitlab who may `merge` and `push`, and the `rules` that say so |
+| `branch rules` | `branch`, and `rules` as the platform returned them |
+| `updates`, `bypasses` | a list of events |
+
+on github, each branch also has a statement with the aspect `bypass list`. it
+holds who may go around the rules of the branch, by the rule that lets them:
 
 ```json
 {
@@ -322,11 +376,11 @@ around the rules of the branch, by the rule that lets them:
 }
 ```
 
-on github, `admins` says whether admins may go around branch protection, and
-`pull_requests` who may skip the pull requests it requires. a ruleset’s
-`actors` are its bypass list as github returns it, and an empty list means
-nobody. a list that couldn’t be read has a `gap` with the reason instead, and
-the statement a note that names it. when no list could be read, the whole
+`admins` says whether admins may go around branch protection (`null` when github
+didn’t say), and `pull_requests` who may skip the pull requests it requires. a
+ruleset’s `actors` are its bypass list as github returns it, and an empty list
+means nobody. a list that couldn’t be read has a `gap` with the reason instead,
+and the statement a note that names it. when no list could be read, the whole
 statement is a gap.
 
 in a collection of one github repository, each branch also has a statement
@@ -358,7 +412,18 @@ branch was during the period, from the ruleset’s own history:
           "rules": [{"type": "pull_request", "parameters": {"required_approving_review_count": 2}}]
         },
         "changes": [
-          {"governs": null, "required_approvals": null, "required_checks": [], "version": 3, "updated_at": "2026-02-10T09:00:00Z", "actor": {"id": 5, "type": "User"}, "target": "branch", "enforcement": "active", "conditions": {}, "rules": []}
+          {
+            "governs": null,
+            "required_approvals": null,
+            "required_checks": [],
+            "version": 3,
+            "updated_at": "2026-02-10T09:00:00Z",
+            "actor": {"id": 5, "type": "User"},
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {},
+            "rules": []
+          }
         ]
       }
     },
@@ -406,9 +471,19 @@ a relation connects two entities.
 
 | kind | meaning |
 |---|---|
-| `by` | who did it: the author of a ticket, the person behind an approval |
+| `by` | who did it: the author of a ticket, the account behind an approval |
 | `into` | the branch a pull request goes into |
-| `refers to` | one item names another. `basis` says how: `closing keyword in the description`, `recorded by the source`, or `mention` |
+| `refers to` | one item names another |
+
+`basis` says how divinate knows. for `by` and `into` it is always `recorded by
+the source`. for `refers to` it is one of these:
+
+| basis | meaning |
+|---|---|
+| `closing keyword in the description` | the pull request says that it closes the ticket, on github |
+| `closing reference reported by the source` | gitlab lists the merge request as closing the ticket |
+| `link reported by the source` | the work item is linked to the pull request, on azure devops |
+| `mention` | one names the other, and nothing says that it’s the fix |
 
 ## a transcript
 
@@ -434,15 +509,27 @@ a transcript is one question to the platform with everything that came back.
 
 `resource` names what was asked for, and `parameters` (when there are any)
 narrow it down to a branch, a pull request, or a period. there is one exchange
-per request, so a long list that came in ten pages has ten of them. the body
-is stored exactly as it arrived, together with its checksum. a request that
+per request, so a long list that came in ten pages has ten of them. a request
+that was repeated after a server error or a rate limit has one for each try. the
+body is stored exactly as it arrived, together with its checksum. a request that
 was sent with a body, which some packs do, has it as `body` next to the url.
 
-`termination` says how it ended. `exhausted` means divinate got everything.
-the others are `truncated`, `unauthenticated`, `permission_denied`,
-`not_found`, `rate_limited`, `unsafe_redirect`, `failed`, and `not_attempted`,
-and each of them turns into a gap.
+`termination` says how it ended. `exhausted` means divinate got everything. the
+others say what happened in a field of their own:
 
-of the response headers, divinate keeps a fixed selection, such as the date
-and the rate limit counters. it never stores request headers, which is where
-your token is.
+| kind | field |
+|---|---|
+| `unauthenticated`, `permission_denied`, `not_found`, `failed` | `diagnostic`, the status and the platform’s message |
+| `rate_limited` | `diagnostic`, and `reset_at` when the platform said when it lifts |
+| `truncated` | `next_url`, the page that wasn’t read |
+| `unsafe_redirect` | `location`, the address that wasn’t followed |
+| `not_attempted` | `reason` |
+
+most of them turn into a gap. a few are an answer: when github says that a
+branch isn’t protected, that it keeps no attestation for a file, or that a
+scanner is off, the collection says so.
+
+of the response headers, divinate keeps a fixed selection, such as the date, the
+rate limit counters, and on github the scopes of your token. it never stores
+request headers, which is where your token is. of a response that a pack read, it
+keeps the headers the pack handed over.

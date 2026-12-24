@@ -4,7 +4,8 @@ packs:
   osv:
     command: ./divinate-pack-osv
     # the token is used to read the releases and their attached files. a
-    # public repository can be read without one, more slowly.
+    # public repository can be read without one, but github then allows few
+    # requests an hour, and what it refuses becomes a gap.
     inherit: [GITHUB_TOKEN]
     timeout_seconds: 900
     setup:
