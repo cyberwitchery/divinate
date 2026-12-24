@@ -108,6 +108,10 @@ checksum before they use any. if one was changed, they stop and name it. they
 don’t read the stored responses, so whether a collection says what the
 responses say is something only `verify` can tell.
 
+when `evidence/` has a collection of a whole organisation, `--all` ends with its
+list of repositories: how many were collected, and the name of each one that
+wasn’t. [sources](sources.md#every-repository-of-an-organisation) explains it.
+
 ## `divinate pack`
 
 ```text

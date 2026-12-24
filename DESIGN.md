@@ -167,7 +167,9 @@ requests, and findings, and `branches` for rules about settings.
 
 `check` is a function of a definition and a collection (plus the earlier
 collections, for the branch settings over time). it stores nothing. a summary
-over several collections is the same check run on each of them.
+over several collections is the same check run on each of them. for `--all`,
+`src/process/repositories.rs` also sets the repositories an organisation lists
+against the other collections, by the platform’s ids.
 
 each step of each item gets one of five results: `kept`, `broken`, `pending`,
 `cannot tell`, or `n/a`. the code is in `src/process/check.rs`. when the

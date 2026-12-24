@@ -704,6 +704,10 @@ the collection has two branches, so each rule has two results.
 [sources](sources.md#every-repository-of-an-organisation) has a loop that
 collects every repository of an organisation.
 
+when you collect the organisation itself as well, `--all` also names its
+repositories that have no collection, and says which of them are archived or a
+fork.
+
 `--last 8` does the same for the last eight collections of one repository,
 oldest first, so you can see whether things are getting better.
 
@@ -712,6 +716,16 @@ them with `--all` or `--last`. each report has the repository, the time of the
 collection, what was picked, and a row per item and per branch. a result looks
 like `{"outcome": "broken", "reason": "..."}`, and the outcomes are `kept`,
 `broken`, `pending`, `cannot_tell`, and `not_applicable`.
+
+with `--all`, the report of an organisation’s collection also has
+`repositories`:
+
+| field | what it has |
+|---|---|
+| `listed` | every repository on the list, with its `id`, `name`, `archived`, and `fork`. `collection` is `read`, `missing`, or `unread` with a `reason`. it’s `null` when the list couldn’t be read |
+| `unlisted` | the ones that were collected and aren’t on the list |
+| `gaps` | each list that couldn’t be read, and why |
+| `notes` | why the list may be incomplete |
 
 ## good to know
 

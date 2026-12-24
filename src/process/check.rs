@@ -74,6 +74,7 @@ pub fn check_with<'a>(
         // also judges anything.
         packs: process.shipped_by.iter().cloned().collect(),
         frameworks: covered(process),
+        repositories: None,
     };
     report.branches = branch_rows(process, derived, &index);
     let Some(items) = &process.items else {

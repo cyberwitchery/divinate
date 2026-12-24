@@ -9,6 +9,7 @@
 
 mod check;
 mod render;
+mod repositories;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 
 pub use check::{check, check_with};
-pub use render::{coverage, render, summary};
+pub use render::{coverage, population, render, summary};
+pub use repositories::{repositories, Collected, Listed, Repositories, Repository};
 
 use crate::error::{Error, Result};
 use crate::model::Interval;
@@ -970,6 +972,10 @@ pub struct Report {
     /// the frameworks the process maps to, with what its rules contribute to
     /// each requirement.
     pub frameworks: Vec<Covered>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// which repositories of an organisation were collected, on the report of
+    /// its own collection. [`repositories()`] tells, and [`check()`] does not.
+    pub repositories: Option<Repositories>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

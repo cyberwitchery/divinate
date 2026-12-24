@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::{Measured, Report, Row, Strength, When};
+use super::{Collected, Measured, Report, Row, Strength, When};
 use crate::terminal::line;
 
 const LABELS: [&str; 5] = ["kept", "broken", "pending", "cannot tell", "n/a"];
@@ -279,6 +279,88 @@ pub fn summary(reports: &[Report]) -> String {
     }
     if !first.packs.is_empty() {
         let _ = writeln!(out, "\npacks: {}", first.packs.join(", "));
+    }
+    out
+}
+
+/// render, for each organisation among the reports, which of the repositories
+/// it lists were collected, with a line for each of the others.
+///
+/// the reports are of one process. nothing is rendered without an organisation.
+#[must_use]
+pub fn population(reports: &[Report]) -> String {
+    let mut out = String::new();
+    for report in reports {
+        let Some(found) = &report.repositories else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "\nrepositories of {} · as of {}",
+            line(&report.scope),
+            report.as_of
+        );
+        let mut rows = Vec::new();
+        if let Some(listed) = &found.listed {
+            let mut unread = 0;
+            for listed in listed {
+                match &listed.collection {
+                    Collected::Read => {}
+                    Collected::Unread(reason) => {
+                        unread += 1;
+                        rows.push((&listed.repository, "could not be read", Some(reason)));
+                    }
+                    Collected::Missing => rows.push((&listed.repository, "no collection", None)),
+                }
+            }
+            let _ = write!(
+                out,
+                "  {} listed: {} collected",
+                listed.len(),
+                listed.len() - rows.len()
+            );
+            for (count, what) in [
+                (rows.len() - unread, "with no collection"),
+                (unread, "that could not be read"),
+            ] {
+                if count > 0 {
+                    let _ = write!(out, ", {count} {what}");
+                }
+            }
+            out.push('\n');
+        }
+        for gap in &found.gaps {
+            let _ = writeln!(out, "  cannot tell: {}", line(gap));
+        }
+        for note in &found.notes {
+            let _ = writeln!(out, "  note: {}", line(note));
+        }
+        // the ones that are neither archived nor a fork need attention first.
+        rows.sort_by_key(|(repository, ..)| {
+            (
+                repository.archived == Some(true),
+                repository.fork == Some(true),
+            )
+        });
+        let unlisted = found.unlisted.iter();
+        rows.extend(unlisted.map(|repository| (repository, "collected, not on the list", None)));
+        let width = rows
+            .iter()
+            .map(|(repository, ..)| line(&repository.name).chars().count())
+            .max()
+            .unwrap_or(0);
+        for (repository, what, reason) in rows {
+            let _ = write!(out, "  {:<width$}  {what}", line(&repository.name));
+            for (flag, set) in [("archived", repository.archived), ("fork", repository.fork)] {
+                if set == Some(true) {
+                    let _ = write!(out, ", {flag}");
+                }
+            }
+            if let Some(reason) = reason {
+                let _ = write!(out, " ({})", line(reason));
+            }
+            out.push('\n');
+        }
     }
     out
 }
