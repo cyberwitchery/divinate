@@ -13,9 +13,9 @@ use crate::record::Collection;
 pub struct Repositories {
     /// every repository its collection lists, by name, or nothing when no list
     /// could be read.
-    pub listed: Option<Vec<Listed>>,
-    /// the repositories of the organisation that were collected and are not on
-    /// the list, by name.
+    pub listed: Option<Vec<Repository>>,
+    /// the repositories of the organisation that have a collection and are not
+    /// on the list, by name.
     pub unlisted: Vec<Repository>,
     /// each list that could not be read, and why.
     pub gaps: Vec<String>,
@@ -33,13 +33,6 @@ pub struct Repository {
     pub archived: Option<bool>,
     /// nothing when its source does not say.
     pub fork: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-/// a repository on the list of its organisation.
-pub struct Listed {
-    #[serde(flatten)]
-    pub repository: Repository,
     #[serde(flatten)]
     pub collection: Collected,
 }
@@ -130,14 +123,18 @@ impl<'a> Made<'a> {
         let mut listed = list
             .members
             .iter()
-            .map(|(id, under)| Listed {
-                repository: here.repository(id),
-                collection: self.collected(here, id, (!list.of.contains(under)).then_some(under)),
+            .map(|(id, under)| {
+                let project = (!list.of.contains(under)).then_some(under);
+                here.repository(id, self.collected(here, id, project))
             })
             .collect::<Vec<_>>();
-        listed.sort_by(|left, right| left.repository.by_name().cmp(&right.repository.by_name()));
-        let unlisted = self.collections.iter().flat_map(|read| list.lacks(read));
-        let unlisted = unlisted.collect::<BTreeMap<_, _>>();
+        listed.sort_by(|left, right| left.by_name().cmp(&right.by_name()));
+        let mut unlisted = BTreeMap::new();
+        for read in &self.collections {
+            for id in list.lacks(read) {
+                unlisted.insert(id, read.repository(id, self.collected(here, id, None)));
+            }
+        }
         let mut unlisted = unlisted.into_values().collect::<Vec<_>>();
         unlisted.sort_by(|left, right| left.by_name().cmp(&right.by_name()));
         Repositories {
@@ -195,7 +192,7 @@ impl List<'_> {
 
     /// the repositories of the organisation that a collection was made for and
     /// this list does not have, as far as it could be read.
-    fn lacks<'a>(&self, read: &Read<'a>) -> Vec<(&'a str, Repository)> {
+    fn lacks<'a>(&self, read: &Read<'a>) -> Vec<&'a str> {
         read.repositories()
             .filter(|id| !self.members.contains_key(id) && read.happened(id).is_some())
             .filter(|id| {
@@ -203,7 +200,6 @@ impl List<'_> {
                 within.iter().any(|scope| self.of.contains(scope))
                     && !within.iter().any(|scope| self.unread.contains(scope))
             })
-            .map(|id| (id, read.repository(id)))
             .collect()
     }
 }
@@ -256,7 +252,7 @@ impl<'a> Read<'a> {
             .map(|scope| scope.uid.as_str())
     }
 
-    fn repository(&self, id: &'a str) -> Repository {
+    fn repository(&self, id: &'a str, collection: Collected) -> Repository {
         let state = self
             .statements
             .get(&(id, aspect::REPOSITORY))
@@ -267,6 +263,7 @@ impl<'a> Read<'a> {
             name: self.name(id).to_owned(),
             archived: flag("archived"),
             fork: flag("fork"),
+            collection,
         }
     }
 

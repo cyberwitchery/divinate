@@ -723,7 +723,7 @@ with `--all`, the report of an organisation’s collection also has
 | field | what it has |
 |---|---|
 | `listed` | every repository on the list, with its `id`, `name`, `archived`, and `fork`. `collection` is `read`, `missing`, or `unread` with a `reason`. it’s `null` when the list couldn’t be read |
-| `unlisted` | the ones that were collected and aren’t on the list |
+| `unlisted` | the ones that have a collection and aren’t on the list, with the same fields |
 | `gaps` | each list that couldn’t be read, and why |
 | `notes` | why the list may be incomplete |
 

@@ -20,7 +20,7 @@ use time::Duration;
 
 pub use check::{check, check_with};
 pub use render::{coverage, population, render, summary};
-pub use repositories::{repositories, Collected, Listed, Repositories, Repository};
+pub use repositories::{repositories, Collected, Repositories, Repository};
 
 use crate::error::{Error, Result};
 use crate::model::Interval;

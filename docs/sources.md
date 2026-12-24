@@ -88,12 +88,12 @@ repositories of github:acme · as of 2026-03-27T00:00:00Z
   counts for each repository it read.
 - one that **could not be read** has a collection without any such list, usually
   because of a rate limit. collect it again.
-- one that is **not on the list** was collected and belongs to the organisation.
-  it was made after the list was read, was moved or deleted before that, or your
-  token doesn’t see it in the list.
+- one that is **not on the list** has a collection and belongs to the
+  organisation. it was made after the list was read, was moved or deleted before
+  that, or your token doesn’t see it in the list.
 - a **note** says that the list may be incomplete, and **cannot tell** that it, or
   the list of one project, couldn’t be read. a repository that is missing from the
-  list and wasn’t collected isn’t named anywhere.
+  list and has no collection isn’t named anywhere.
 
 divinate goes by the platform’s id, so a renamed repository isn’t missing. only
 one that couldn’t be read has no id, and is found by its name.

@@ -308,9 +308,9 @@ pub fn population(reports: &[Report]) -> String {
                     Collected::Read => {}
                     Collected::Unread(reason) => {
                         unread += 1;
-                        rows.push((&listed.repository, "could not be read", Some(reason)));
+                        rows.push((listed, "could not be read", Some(reason)));
                     }
-                    Collected::Missing => rows.push((&listed.repository, "no collection", None)),
+                    Collected::Missing => rows.push((listed, "no collection", None)),
                 }
             }
             let _ = write!(
@@ -342,8 +342,14 @@ pub fn population(reports: &[Report]) -> String {
                 repository.fork == Some(true),
             )
         });
-        let unlisted = found.unlisted.iter();
-        rows.extend(unlisted.map(|repository| (repository, "collected, not on the list", None)));
+        for unlisted in &found.unlisted {
+            let (what, reason) = match &unlisted.collection {
+                Collected::Read => ("collected, not on the list", None),
+                Collected::Unread(reason) => ("could not be read, not on the list", Some(reason)),
+                Collected::Missing => ("no collection, not on the list", None),
+            };
+            rows.push((unlisted, what, reason));
+        }
         let width = rows
             .iter()
             .map(|(repository, ..)| line(&repository.name).chars().count())

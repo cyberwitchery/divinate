@@ -105,7 +105,7 @@ fn said(found: &Repositories) -> Vec<(&str, &str)> {
     listed
         .iter()
         .map(|listed| {
-            let name = listed.repository.name.rsplit('/').next().unwrap();
+            let name = listed.name.rsplit('/').next().unwrap();
             let what = match &listed.collection {
                 Collected::Read => "read",
                 Collected::Unread(reason) => reason,
@@ -247,7 +247,7 @@ fn the_json_of_all_says_the_same_on_the_report_of_the_organisation() {
         .starts_with("rate limited"));
     assert_eq!(
         found["unlisted"],
-        json!([{"id": "github.com/repository/18", "name": "github:acme/prototype", "archived": true, "fork": false}])
+        json!([{"id": "github.com/repository/18", "name": "github:acme/prototype", "archived": true, "fork": false, "collection": "read"}])
     );
     assert_eq!(found["gaps"], json!([]));
     assert_eq!(
@@ -315,6 +315,26 @@ fn a_collection_that_read_a_repository_outweighs_one_that_could_not() {
 }
 
 #[test]
+fn a_repository_off_the_list_is_only_collected_when_something_was_read() {
+    let listed = [repository(1, 10, "service", "")];
+    let organisation = organisation("example", 1, NOW, 2, &listed);
+    let hidden = repository(1, 11, "hidden", "");
+    let unread = cut_off("github:example/hidden", 1, &hidden);
+    let printed = check(&stored(&[&organisation, &unread]), &["one.yaml", "--all"]);
+    assert!(
+        printed.ends_with("\n  github:example/service  no collection\n  github:example/hidden   could not be read, not on the list (rate limited: HTTP 429: API rate limit exceeded)\n"),
+        "{printed}"
+    );
+    // an older collection that did read it outweighs this one, as on the list.
+    let mut former = own("github:example/former", &hidden);
+    former.0.contents.started_at = "2026-02-01T00:00:00Z".into();
+    let found = against(&[&organisation, &former, &unread]);
+    let found = &found[0].as_ref().unwrap().unlisted;
+    assert_eq!(names(found), ["github:example/hidden"]);
+    assert_eq!(found[0].collection, Collected::Read);
+}
+
+#[test]
 fn a_list_that_could_not_be_read_says_nothing_about_what_is_missing() {
     let denied = collect("github:example", NOW, |path| {
         if path == "orgs/example" {
@@ -346,12 +366,13 @@ fn a_record_without_an_organisation_prints_no_list() {
 #[test]
 fn each_organisation_has_the_list_of_its_newest_collection() {
     let service = repository(1, 10, "service", "");
+    let deleted = repository(1, 9, "deleted", "");
     let older = organisation(
         "example",
         1,
         "2026-02-01T00:00:00Z",
-        1,
-        std::slice::from_ref(&service),
+        2,
+        &[service.clone(), deleted],
     );
     // the same organisation under a new name, and another one.
     let tools = repository(1, 11, "tools", "");
@@ -545,10 +566,7 @@ fn the_collection_of_a_project_is_that_of_the_repositories_it_read() {
             ("site", "missing")
         ]
     );
-    assert_eq!(
-        found.listed.as_ref().unwrap()[2].repository.archived,
-        Some(true)
-    );
+    assert_eq!(found.listed.as_ref().unwrap()[2].archived, Some(true));
     // which repositories `secret` lists is not known, so nor is what it lacks.
     assert_eq!(names(&found.unlisted), ["azure:example/platform/gone"]);
     assert_eq!(
