@@ -107,12 +107,11 @@ nothing it answers is stored.
 
 a pack that is a source makes its own requests, so it can talk to any host.
 what it reads ends up in `evidence/` like everything else, with one check on
-the way in: if a response contains the value of a variable the pack
-inherited, divinate stores nothing. that check doesn’t find a value with a quote,
-a backslash, or a line break in it, such as a private key, and it doesn’t look at
-what the pack works out from the responses. a source pack may also send data to
-the system it reads. the osv pack, for instance, sends the names and versions of
-your dependencies to osv.dev.
+the way in: if a response, or what the pack works out from the responses,
+contains the value of a variable the pack inherited, divinate stores nothing.
+that check doesn’t find a value that was encoded, such as in base64. a source
+pack may also send data to the system it reads. the osv pack, for instance, sends
+the names and versions of your dependencies to osv.dev.
 
 ## reporting a vulnerability
 

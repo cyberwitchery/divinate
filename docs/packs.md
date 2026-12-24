@@ -387,11 +387,11 @@ request it took:
   that failed is still a reading. hand it back with what happened, and say in
   `derive` what is missing because of it.
 
-divinate refuses the whole answer if a reading contains the value of a
-variable the pack got through `inherit`, or a field that divinate doesn’t know.
-the search for the value doesn’t find one with a quote, a backslash, or a line
-break in it, and it doesn’t cover what the pack answers to `derive`. so take care
-that neither holds a token.
+divinate refuses the whole answer if a reading has a field that divinate doesn’t
+know, or contains the value of a variable the pack got through `inherit`. it does
+the same with the answer to `derive`. it finds a value that json writes with
+escapes, but not one that was encoded in another way, such as base64, so take
+care that neither answer holds a token.
 
 ### derive
 

@@ -211,7 +211,8 @@ keep either from weakening the rest:
 - what a source pack derives is checked before it’s stored: ids stay in the
   pack’s own namespace, and a transcript that a statement names has to exist.
 - a pack is started with an almost empty environment and gets the variables
-  its entry names. a reading that repeats one of those values is refused.
+  its entry names. a reading or a derivation that repeats one of those values is
+  refused.
 
 a pack can also ship process definitions, which is how a set of rules for a
 framework or a company policy can be handed around as one thing.

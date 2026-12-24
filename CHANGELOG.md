@@ -112,5 +112,8 @@ no verdicts.
   read of the branch's settings asks for too little and the rest couldn't be
   read. it was `broken`, so a token that can't read github's branch protection
   could make a protected branch look unprotected
+- refuse a pack's reading that repeats a credential the pack was given when json
+  writes it with escapes, such as one with a quote or a line break, and refuse
+  what a pack derives when it repeats one. both were stored
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow
