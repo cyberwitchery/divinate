@@ -81,7 +81,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | required checks | branch protection and rulesets | the project’s merge settings | build and status policies |
 | who may bypass a branch’s rules | branch protection and the bypass lists of rulesets | not read | not read |
 | how a branch’s rules changed in the period | ruleset history | not read | not read |
-| checks on a change | check runs and commit statuses | pipelines, and the jobs on the latest commit | policy evaluations |
+| checks on a change | check runs and commit statuses | pipelines and their jobs | policy evaluations |
 | branch updates | the branch’s activity | push events | pushes |
 | updates that bypassed a branch’s rules | rule suites | not read | the completion of each pull request |
 | whether an account is a person’s or a bot’s | the account’s type | the account’s `bot` flag, where a response has it | not read |
@@ -150,10 +150,10 @@ read access to the repository covers most rows. these need more:
   collection, as it does by default, the row has a note, and `without: bypass` is
   `cannot tell` unless a bypass was found. to get a `kept`, pass a later
   `--from`.
-- **changed files.** github lists at most 3000 files of a pull request. divinate
-  records the ones it lists and doesn’t notice that there are more, so a rule
-  with `paths` can miss a very large pull request. a renamed file counts under
-  both of its names.
+- **changed files.** github lists at most 3000 files of a pull request and
+  doesn’t say when there are more. so the files of a pull request with 3000 or
+  more aren’t recorded, and a rule with `paths` answers `cannot tell` for it. a
+  renamed file counts under both of its names.
 - **releases.** drafts are left out. divinate keeps the sha-256 checksum github
   reports for an attached file.
 - **attestations.** divinate looks up the artifact attestations the
@@ -223,15 +223,24 @@ back to `GITLAB_TOKEN`.
   opened a merge request, but not in its list of approvals. an approver that no
   other response describes is neither, and a step with `by: another person`
   answers `cannot tell` for them.
-- **checks.** every finished pipeline of a merge request is recorded as a check
-  called `pipeline`, whichever commit it ran on. so a pipeline that passed on an
-  earlier commit keeps a step that asks for `pipeline`, unless the step says
-  `after: commit`. the jobs are only recorded for the commit of the newest
-  pipeline, as checks under their own names, so a rule can ask for `secret-scan`
+- **checks.** every finished pipeline on the newest commit of a merge request is
+  recorded as a check called `pipeline`. the jobs of the newest of them are
+  recorded as checks under their own names, so a rule can ask for `secret-scan`
   or `sast` specifically. a pipeline or job that was canceled counts as failed. a
   job that was skipped or is waiting for someone to start it is neither passed
   nor failed. pipelines started by a schedule are left out, since gitlab lists
   them with a merge request whenever they ran on one of its commits.
+- **merged results and merge trains.** these pipelines run on a commit that
+  gitlab makes by merging the merge request into its target. divinate reads each
+  of these commits, one request per commit, to see which commit of the merge
+  request it was made from. for a merge train that squashes, gitlab doesn’t say.
+  its pipeline counts when an earlier one ran on the newest commit, since a train
+  always takes that one. when there is none, the checks of the merge request are
+  `cannot tell`.
+- **changed files.** gitlab.com keeps at most 3000 files and 100,000 changed
+  lines of a merge request, and its list doesn’t say when it was cut off.
+  divinate doesn’t notice either, so a rule with `paths` can miss a very large
+  merge request.
 - **releases.** what’s attached to a gitlab release is a list of links, so
   divinate has their names and no sizes or checksums. a release dated in the
   future is left out.

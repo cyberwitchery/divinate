@@ -53,6 +53,14 @@ impl Host {
     }
 }
 
+/// whether a sha is a git object id: sha-1 or sha-256, in lowercase hex.
+pub(crate) fn object_id(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64)
+        && sha
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// what the record says about one aspect of one entity.
 pub(crate) fn state(
     about: &str,

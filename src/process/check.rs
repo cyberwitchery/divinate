@@ -475,7 +475,7 @@ impl<'a> Index<'a> {
                 ),
                 (_, Some(None)) => (
                     item,
-                    Some(format!("the files {} touches were not read", item.name)),
+                    Some(format!("not all files {} touches were read", item.name)),
                 ),
                 _ => (item, None),
             });

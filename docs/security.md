@@ -35,7 +35,8 @@ directory holds:
 - on github, the diff between a branch and the commit of a release or deployment
   that isn’t on that branch. `--no-files` doesn’t leave this one out
 - account names, which are email addresses on azure devops
-- on github, the names and email addresses in the commits of pull requests
+- on github, the names and email addresses in the commits of pull requests, and
+  on gitlab the ones in the commits it makes for merged results pipelines
 - repository and organisation settings as the platform returned them. these
   can include things like a billing email address
 - scanner alerts, including where in the code a finding is

@@ -10,7 +10,7 @@ use super::capture::{ANNOTATED_TAG, ATTESTATIONS, COMPARISON, RELEASES, TAG, WOR
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
-use crate::source::build::{all, find, items, Span};
+use crate::source::build::{all, find, items, object_id, Span};
 use crate::source::work::Commit;
 use crate::source::work::{Release, Work};
 use crate::transcript::{Termination, Transcript};
@@ -192,14 +192,6 @@ pub(super) fn target(reading: &Transcript) -> Option<Target> {
         "tag" => Target::Tag(sha.to_owned()),
         other => Target::Other(other.to_owned()),
     })
-}
-
-/// whether a sha is a git object id: sha-1 or sha-256, in lowercase hex.
-pub(super) fn object_id(sha: &str) -> bool {
-    matches!(sha.len(), 40 | 64)
-        && sha
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// derive the releases of one repository published in the period, what the

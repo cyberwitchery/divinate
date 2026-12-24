@@ -774,9 +774,7 @@ result looks like `{"outcome": "broken", "reason": "..."}`, and the outcomes are
   accounts counts as two people.
 - `within` counts from the moment the item was opened. a ticket that got its
   `security` label a week after it was opened has already used up that week.
-- `check passed` looks at the checks on the last commit of the pull request. on
-  gitlab, a check called `pipeline` can also be from an earlier commit, so add
-  `after: commit`.
+- `check passed` looks at the checks on the last commit of the pull request.
 - labels are the ones the item has at the time of the collection. divinate
   doesn’t know when a label was added. on azure devops, they are the tags.
 - `by` takes a list, even for one account: `by: [alice]`. it uses the account

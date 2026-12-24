@@ -115,5 +115,12 @@ no verdicts.
 - refuse a pack's reading that repeats a credential the pack was given when json
   writes it with escapes, such as one with a quote or a line break, and refuse
   what a pack derives when it repeats one. both were stored
+- on github, don't record the files of a pull request with 3000 or more. github
+  lists no more than that and doesn't say so, and a rule with `paths` left out a
+  pull request whose matching file wasn't listed. it is `cannot tell` now
+- on gitlab, count a pipeline only when it ran on the newest commit of the merge
+  request, or on a merge gitlab made from it. one that passed on an earlier
+  commit kept a step that asks for `pipeline`. `collect` reads each commit gitlab
+  made for a merged results pipeline or a merge train to tell which it was
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

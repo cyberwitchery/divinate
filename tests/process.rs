@@ -1395,6 +1395,44 @@ fn changes_are_selected_by_the_files_they_touch() {
 }
 
 #[test]
+fn a_change_with_more_files_than_github_lists_is_not_left_out() {
+    let definition = format!("{ALL_MERGED}  paths: src/auth/**\nsteps:\n  - name: reviewed\n    event: approval\n    by: someone else\n    before: merge\n");
+    // change 2 touches many files, and none that was listed is what the rule
+    // is about.
+    let touching = |files: usize| {
+        let listed = (0..files)
+            .map(|file| format!(r#"{{"filename":"generated/{file}.rs"}}"#))
+            .collect::<Vec<_>>();
+        let mut responses = repository(3);
+        responses.insert(
+            format!("{API}/pulls/2/files?per_page=100"),
+            (200, format!("[{}]", listed.join(","))),
+        );
+        collect(&responses).0
+    };
+    let paths = |collection: &Collection| {
+        let change = collection
+            .statement_about("github:example/service#2", "change")
+            .unwrap();
+        change.reading.value().unwrap()["paths"].clone()
+    };
+    let all = touching(2999);
+    assert_eq!(paths(&all).as_array().unwrap().len(), 2999);
+    assert!(checked_with(&definition, &all).rows.is_empty());
+    // github stops at 3000 files and doesn't say so.
+    let cut = touching(3000);
+    assert!(paths(&cut).is_null());
+    let report = checked_with(&definition, &cut);
+    assert_eq!(report.rows.len(), 1);
+    assert_eq!(
+        report.rows[0].outcomes,
+        [Outcome::CannotTell(
+            "not all files github:example/service#2 touches were read".into()
+        )]
+    );
+}
+
+#[test]
 fn a_selection_with_several_filters_counts_what_is_left_after_all_of_them() {
     let mut responses = repository(3);
     // both changes go into the default branch, and only change 2 touches the

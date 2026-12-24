@@ -246,8 +246,9 @@ things that can affect an answer:
   merge. with a single collection, that means today’s settings. github’s rulesets
   are the exception when the token can read their history: then it’s the version
   from the time of the merge.
-- on gitlab, a check called `pipeline` counts even if it ran on an earlier commit,
-  unless the step says `after: commit`.
+- on gitlab, a very large merge request (more than 3000 files or 100,000 changed
+  lines) can be missing from a check with `paths`, because gitlab cuts off its
+  list of files without saying so.
 - without `into`, `when: merged` covers pull requests merged into any branch.
 
 finish with the parts of the question divinate doesn’t cover, if there are

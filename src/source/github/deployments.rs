@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::capture::{DEPLOYMENTS, DEPLOYMENT_STATUSES, RUN_APPROVALS};
-use super::releases::{holding, login, number, object_id, repository_name};
+use super::releases::{holding, login, number, repository_name};
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, event, kind, Entity};
-use crate::source::build::{all, find, items, Span};
+use crate::source::build::{all, find, items, object_id, Span};
 use crate::source::work::{Commit, Deployment, Happened, Work};
 use crate::transcript::Transcript;
 

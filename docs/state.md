@@ -25,7 +25,7 @@ everything is json. the formats can still change between versions.
   "id": "col_6005c5db32e5a3a13363",
   "contents": {
     "tool": "divinate/0.0.1",
-    "derivation": "20",
+    "derivation": "21",
     "scope": "github:cyberwitchery/divinate",
     "started_at": "2026-11-24T17:21:38Z",
     "completed_at": "2026-11-24T17:23:42Z",

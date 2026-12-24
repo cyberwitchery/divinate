@@ -6,10 +6,9 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::capture::{CHECK_RUNS, FILES, PULL_REQUEST, STATUSES, TIMELINE, WORK_ITEMS};
-use super::releases::object_id;
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
-use crate::source::build::{self, find, Span};
+use crate::source::build::{self, find, object_id, Span};
 use crate::source::work::{closes, Actor, Details, Happened, Item, Reference, Target, Work};
 use crate::transcript::Transcript;
 
@@ -145,6 +144,10 @@ pub(super) fn derive(
     work.population(kind::CHANGE, aspect::MERGED_CHANGES, &[listing])
 }
 
+/// github lists no more files of a pull request than this, and does not say
+/// when it left some out.
+const MOST_FILES: usize = 3000;
+
 /// the paths of the files a pull request touches, or why they could not be
 /// read. a renamed file counts under both of its names.
 fn paths(files: Option<&Transcript>) -> std::result::Result<Vec<String>, String> {
@@ -152,7 +155,11 @@ fn paths(files: Option<&Transcript>) -> std::result::Result<Vec<String>, String>
     if let Some(reason) = files.contents.termination.gap() {
         return Err(reason);
     }
-    let mut paths = build::items(files)
+    let files = build::items(files);
+    if files.len() >= MOST_FILES {
+        return Err(format!("github lists at most {MOST_FILES} of its files"));
+    }
+    let mut paths = files
         .iter()
         .flat_map(|file| [&file["filename"], &file["previous_filename"]])
         .filter_map(|path| path.as_str().map(str::to_owned))
