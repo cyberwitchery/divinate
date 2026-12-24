@@ -524,6 +524,68 @@ branches:
 }
 
 #[test]
+fn a_branch_rule_does_not_hold_a_policy_read_in_part_against_the_branch() {
+    let rules = r"
+process: branch rules
+branches:
+  - name: one approval
+    approvals: 1
+  - name: two approvals
+    approvals: 2
+  - name: one check
+    checks: 1
+  - name: two checks
+    checks: 2
+";
+    let denied = || {
+        (
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
+        )
+    };
+    let main = |responses: &BTreeMap<String, (u16, String)>| {
+        let report = checked_with(rules, &collect(responses).0);
+        assert_eq!(report.branches[0].item, "github:example/service@main");
+        report.branches[0].outcomes.clone()
+    };
+    let unread = |what: &str| {
+        Outcome::CannotTell(format!("{what} could not be read (permission denied: HTTP 403: Resource not accessible by integration), so more may be required"))
+    };
+    let protected = format!("{API}/branches/main/protection");
+    let rulesets = format!("{API}/rules/branches/main?per_page=100");
+    let mut responses = repository(3);
+    responses.insert(
+        protected.clone(),
+        (200, r#"{"required_pull_request_reviews":{"required_approving_review_count":1},"required_status_checks":{"contexts":["build"]}}"#.to_owned()),
+    );
+    // with both read, too little is too little.
+    assert_eq!(
+        main(&responses),
+        [
+            Outcome::Kept,
+            Outcome::Broken("1 approvals required, not 2".into()),
+            Outcome::Kept,
+            Outcome::Broken("1 checks required, not 2".into()),
+        ]
+    );
+    // what protection requires holds without the rulesets, and what it does
+    // not require they may.
+    responses.insert(rulesets.clone(), denied());
+    let more = unread("branch rules");
+    assert_eq!(
+        main(&responses),
+        [Outcome::Kept, more.clone(), Outcome::Kept, more]
+    );
+    // nothing found in the rulesets alone is not a finding of nothing.
+    responses.insert(rulesets, (200, "[]".to_owned()));
+    responses.insert(protected, denied());
+    assert_eq!(
+        main(&responses),
+        std::array::from_fn::<_, 4, _>(|_| unread("branch protection"))
+    );
+}
+
+#[test]
 fn findings_are_work_items_with_a_population_per_scanner() {
     let (collection, _) = collect(&repository(3));
     let state = |aspect: &str| {

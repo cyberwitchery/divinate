@@ -41,7 +41,8 @@ the output gives the reason for each one. the usual ones:
   know which items there are
 - the events of one item couldn’t be read
 - the ci results of a pull request couldn’t be read, though its reviews could
-- the settings or updates of a branch couldn’t be read
+- the settings or updates of a branch couldn’t be read, or only a part of them.
+  on github, an admin’s token can read them all
 - the branch settings changed between the collections before and after a
   merge, so divinate doesn’t know which ones applied
 - an older version of divinate made the collection, and didn’t read what the
@@ -54,14 +55,6 @@ the output gives the reason for each one. the usual ones:
 the first four come from a gap, and fixing the gap fixes the check. the fifth
 gets rarer the more often you collect. for the next two, collect again, with a
 later `--from` if the rule is about bypasses. the last one stays.
-
-## a branch rule says `broken`, but the branch has the setting
-
-look at the branch in `divinate show`. when `review policy` or `required checks`
-has a note that more may be required, divinate could only read a part of the
-settings. the rules `approvals` and `checks` count what was read and don’t
-mention the note. collect with a token that can read the rest, which on github
-is an admin’s.
 
 ## a check says `no item to check`
 

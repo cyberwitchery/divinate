@@ -574,11 +574,10 @@ may bypass it, so ask for `nobody may bypass` as well when that matters. a
 branch that requires no review has no `stale approvals dismissed` on any
 platform. a setting the platform does not record is `cannot tell`.
 
-`approvals` and `checks` take the `review policy` and `required checks` rows as
-they are, even when only a part of them could be read. so when the token can’t
-read github’s branch protection, a rule can say `broken` although branch
-protection asks for enough. look at `divinate show` before you rely on such a
-result: the row then has a note that more may be required.
+`approvals` and `checks` are `kept` when the part of the branch’s settings that
+could be read asks for enough. when it doesn’t and another part couldn’t be read,
+such as github’s branch protection without an admin’s token, they are `cannot
+tell`.
 
 `without: bypass` asks that nobody went around the branch’s rules in the
 period, such as an admin who merged without the required review. it is about

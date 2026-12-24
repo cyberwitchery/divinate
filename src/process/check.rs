@@ -1054,7 +1054,7 @@ impl<'a> Index<'a> {
             let reason = statement.reading.gap_reason().unwrap_or_default();
             return Outcome::CannotTell(format!("its {what} could not be read ({reason})"));
         };
-        if let Some(needed) = rule.approvals {
+        let outcome = if let Some(needed) = rule.approvals {
             let required = value["requirements"]
                 .as_array()
                 .into_iter()
@@ -1062,11 +1062,18 @@ impl<'a> Index<'a> {
                 .filter_map(|requirement| requirement["required_approvals"].as_u64())
                 .max()
                 .unwrap_or(0);
-            return at_least(required, needed, "approval");
+            at_least(required, needed, "approval")
+        } else {
+            let needed = rule.checks.unwrap_or_default();
+            let required = value["checks"].as_array().map_or(0, Vec::len);
+            at_least(u64::try_from(required).unwrap_or(u64::MAX), needed, "check")
+        };
+        // too little in a policy that was only partly read is not known to be
+        // too little.
+        match (outcome, &statement.note) {
+            (Outcome::Broken(_), Some(note)) => Outcome::CannotTell(note.clone()),
+            (outcome, _) => outcome,
         }
-        let needed = rule.checks.unwrap_or_default();
-        let required = value["checks"].as_array().map_or(0, Vec::len);
-        at_least(u64::try_from(required).unwrap_or(u64::MAX), needed, "check")
     }
 
     /// whether none of these kinds of event happened on a branch. updates and

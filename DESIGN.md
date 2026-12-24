@@ -116,8 +116,7 @@ answer `cannot tell`.
 protection, and one of them can only be read by admins. when only the other
 is readable, divinate records what it requires and adds a note that there may
 be more. a rule that’s already satisfied by the readable part is kept, and one
-that isn’t answers `cannot tell`. the branch rules `approvals` and `checks`
-don’t follow this yet: they ignore the note and answer `broken`.
+that isn’t answers `cannot tell`.
 
 **“the platform has none” is an answer.** a scanner that’s switched off
 returns an error on github. that’s recorded as an empty list with a note,

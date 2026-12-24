@@ -108,5 +108,9 @@ no verdicts.
 - a step with `named` or `of: required checks` looks at every event by an
   account, not only its first. the built-in sources name no account for a
   check, so this only showed in the collection of a pack
+- a branch rule with `approvals` or `checks` is `cannot tell` when what could be
+  read of the branch's settings asks for too little and the rest couldn't be
+  read. it was `broken`, so a token that can't read github's branch protection
+  could make a protected branch look unprotected
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow

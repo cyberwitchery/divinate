@@ -246,10 +246,6 @@ things that can affect an answer:
   merge. with a single collection, that means today’s settings. github’s rulesets
   are the exception when the token can read their history: then it’s the version
   from the time of the merge.
-- a branch rule with `approvals` or `checks` can say `broken` when only a part of
-  the settings could be read. look at the `review policy` and `required checks`
-  rows in `divinate show`. if there’s a `note:` that more may be required, report
-  the result as could not be established, and quote the note.
 - on gitlab, a check called `pipeline` counts even if it ran on an earlier commit,
   unless the step says `after: commit`.
 - without `into`, `when: merged` covers pull requests merged into any branch.
