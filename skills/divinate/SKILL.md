@@ -191,8 +191,9 @@ reasons, since they tell you which pull request or which missing permission
 is behind a result.
 
 with a collection of the organisation itself, `--all` ends with its list of
-repositories. nothing was checked for one with `no collection` or `could not be
-read`, so name those in your answer, along with any `note` about the list.
+repositories. nothing was checked for one with `no collection` or
+`could not be read`, so name those in your answer, along with any `note` about
+the list.
 
 ## step 6: answer
 

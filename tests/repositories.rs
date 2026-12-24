@@ -82,6 +82,14 @@ fn cut_off(scope: &str, answered: usize, about: &str) -> Made {
     })
 }
 
+/// the same collection, with another name for what it is of.
+fn renamed(mut made: Made, from: &str, to: &str) -> Made {
+    for entity in &mut made.0.contents.derived.entities {
+        entity.name = entity.name.replace(from, to);
+    }
+    made
+}
+
 /// what each of these collections has as the list of an organisation.
 fn against(made: &[&Made]) -> Vec<Option<Repositories>> {
     let latest = made
@@ -289,7 +297,9 @@ fn a_repository_is_known_by_its_id_and_not_by_its_name() {
 fn a_collection_that_read_a_repository_outweighs_one_that_could_not() {
     let listed = [repository(1, 10, "service", "")];
     let organisation = organisation("example", 1, NOW, 1, &listed);
-    let former = own("github:example/former", &listed[0]);
+    // what is newer does not win here.
+    let mut former = own("github:example/former", &listed[0]);
+    former.0.contents.started_at = "2026-02-01T00:00:00Z".into();
     for unread in [
         cut_off("github:example/service", 0, ""),
         cut_off("github:example/service", 1, &listed[0]),
@@ -297,10 +307,7 @@ fn a_collection_that_read_a_repository_outweighs_one_that_could_not() {
         let found = against(&[&organisation, &former, &unread]);
         assert_eq!(said(found[0].as_ref().unwrap()), [("service", "read")]);
         // the platform does not tell upper from lower case in a name.
-        let mut shouted = unread.clone();
-        for entity in &mut shouted.0.contents.derived.entities {
-            entity.name = entity.name.replace("example", "Example");
-        }
+        let shouted = renamed(unread, "example", "Example");
         let found = against(&[&organisation, &shouted]);
         let found = said(found[0].as_ref().unwrap())[0].1.to_owned();
         assert!(found.starts_with("rate limited"), "{found}");
@@ -493,7 +500,17 @@ fn azure_organisation(projects: &[(&str, &[&str])]) -> Made {
 
 /// the collection of one azure devops project.
 fn project(name: &str, repositories: &[&str]) -> Made {
+    cut_off_project(name, repositories, usize::MAX)
+}
+
+/// the same, cut off by a rate limit after `answered` requests.
+fn cut_off_project(name: &str, repositories: &[&str], answered: usize) -> Made {
+    let asked = std::cell::Cell::new(0);
     collect(&format!("azure:example/{name}"), NOW, |path| {
+        asked.set(asked.get() + 1);
+        if asked.get() > answered {
+            return (429, LIMITED.into());
+        }
         let body = if path.contains("connectionData") {
             r#"{"instanceId":"example-id"}"#.into()
         } else if path.contains("_apis/projects/") {
@@ -545,29 +562,18 @@ fn the_collection_of_a_project_is_that_of_the_repositories_it_read() {
 #[test]
 fn a_project_that_could_not_be_read_leaves_its_repositories_unread() {
     let example = azure_organisation(&[("platform", &["service"]), ("website", &["site"])]);
-    let unread = |answered: &'static str| {
-        collect("azure:example/platform", NOW, move |path| {
-            if path.contains(answered) {
-                (
-                    200,
-                    project("platform", &[]).1[1]
-                        .bodies()
-                        .next()
-                        .unwrap()
-                        .into(),
-                )
-            } else {
-                (429, LIMITED.into())
-            }
-        })
-    };
-    // at the first request, and after what the project is was read.
-    for limited in [unread("nothing"), unread("_apis/projects/")] {
-        let found = against(&[&example, &limited]);
+    let unread = |limited: &Made| {
+        let found = against(&[&example, limited]);
         let found = said(found[0].as_ref().unwrap());
         assert!(found[0].1.contains("rate limited"), "{found:?}");
         assert_eq!(found[1], ("site", "missing"));
+    };
+    for answered in 0..=3 {
+        unread(&cut_off_project("platform", &["service"], answered));
     }
+    // after two, the project is known by its id.
+    let former = cut_off_project("platform", &["service"], 2);
+    unread(&renamed(former, "platform", "former"));
     // a project list that could not be read is no list.
     let denied = collect("azure:example", NOW, |_| (203, "<html>sign in".into()));
     let found = against(&[&denied, &project("platform", &["service"])]);
