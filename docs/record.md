@@ -89,10 +89,11 @@ to it, though gitlab only gives the names. on github, it also has what the
 attestations of each attached file say: what kind of attestation each is, and
 for slsa provenance v1 the builder, the workflow, and the commit the file was
 built from. divinate doesn’t check the signatures of attestations, so this is
-what they claim, not proof that it’s true. a github release also has the commit
-its tag points to, for each branch the collection read whether that branch held
-the commit when it was read, and for each attached file the workflow runs its
-provenance names and how each ended.
+what they claim, not proof that it’s true. a release also has the commit it was
+made from, for each branch the collection read whether that branch held the
+commit when it was read, and for each attached file the runs that built it and
+how each ended: on github the ones its provenance names, on gitlab the pipeline
+that uploaded it to a package.
 
 a github deployment has its environment, the commit and ref it deployed, its
 task, when and by whom it was created, each of its statuses oldest first, the

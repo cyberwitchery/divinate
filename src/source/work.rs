@@ -85,6 +85,44 @@ pub(crate) struct Commit<'a> {
     pub from: Vec<&'a Transcript>,
 }
 
+/// whether a reading of a branch and a commit says the branch's history holds
+/// the commit, or why that is not known.
+pub(crate) type Contains = fn(&Transcript) -> std::result::Result<bool, String>;
+
+/// for each branch read, whether its history holds a commit, adding the
+/// readings of `resource` that said so to `from`.
+pub(crate) fn holding<'a>(
+    commit: &str,
+    repository: &Entity,
+    branches: &[Entity],
+    (resource, contains): (&str, Contains),
+    transcripts: &'a [Transcript],
+    from: &mut Vec<&'a Transcript>,
+) -> Vec<Value> {
+    let mut held = Vec::new();
+    for branch in branches {
+        let Some(name) = branch.name.strip_prefix(&format!("{}@", repository.name)) else {
+            continue;
+        };
+        let mut entry = json!({ "branch": branch.uid, "name": name });
+        let comparison = transcripts.iter().find(|reading| {
+            reading.contents.resource == resource
+                && reading.parameter("branch") == Some(name)
+                && reading.parameter("commit") == Some(commit)
+        });
+        match comparison.map(|reading| {
+            from.push(reading);
+            contains(reading)
+        }) {
+            Some(Ok(contains)) => entry["contains"] = Value::Bool(contains),
+            Some(Err(reason)) => entry["gap"] = Value::String(reason),
+            None => entry["gap"] = Value::String("it was not compared".into()),
+        }
+        held.push(entry);
+    }
+    held
+}
+
 /// the branch a change goes into.
 pub(crate) struct Target {
     /// the branch name, or null when it was not read.
@@ -540,18 +578,21 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// record, per file attached to a release, the runs its provenance
-    /// attestations name and how each ended, or why that is not known. the
-    /// signatures of the attestations are not checked, and the record says so.
-    pub fn build(&mut self, release: &str, files: &[Value], from: &[&Transcript]) -> Result<()> {
+    /// record the runs that built each file attached to a release. `built` has
+    /// `files`, each with its `runs` and how they ended, or a `gap`.
+    pub fn build(&mut self, release: &str, built: Value, from: &[&Transcript]) -> Result<()> {
         let mut statement = build::state(
             &self.host.uid(kind::RELEASE, release),
             aspect::BUILD,
-            Reading::recorded(json!({ "signatures_checked": false, "files": files }))?,
+            Reading::recorded(built)?,
             from,
         );
-        let unknown = files
-            .iter()
+        let unknown = statement
+            .reading
+            .value()
+            .and_then(|built| built["files"].as_array())
+            .into_iter()
+            .flatten()
             .filter(|file| {
                 file["gap"].is_string()
                     || file["runs"]
