@@ -67,10 +67,10 @@ something was merged into count.
 | review policy | everywhere | how many approvals a pull request needs before it can be merged, and where that requirement comes from |
 | required checks | everywhere | which ci checks have to pass before a merge |
 | bypass list | github | who may go around its rules, and which rule lets them |
-| rules history | github | what each ruleset that governs the branch was before the period, each change to it in the period, and who made it |
+| rules history | github, azure devops | what each ruleset or policy on the branch was before the period, each change to it in the period, and who made it |
 
 `updates`, `bypasses`, and `rules history` are only there when you collect a
-single repository.
+single repository, or one project on azure devops.
 
 the branch rows are the ones to watch in `divinate ledger`. if someone turns
 off required reviews on `main`, the next collection shows `review policy` with
@@ -151,9 +151,10 @@ collect, the better you know what the settings were when a given pull request
 was merged. when the settings changed between the two collections around a
 merge, a rule about that merge answers `cannot tell`.
 
-github’s rulesets are the exception, since github keeps their history. when you
-collect a single repository with a token that may read it, `rules history` holds
-every version from the period, and a rule about a merge uses the one from then.
+github’s rulesets and azure devops’ policies are the exception, since the
+platform keeps their history. when you collect a single repository or project
+with a token that may read it, `rules history` holds every version from the
+period, and a rule about a merge uses the one from then.
 
 ## gaps
 

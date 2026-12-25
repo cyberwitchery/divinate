@@ -76,7 +76,7 @@ some more things to keep in mind:
 | was every deployment to an environment approved? | `kind: deployment` with `label: <environment>` and `event: approval` (github only) |
 | how long does it take to close a ticket? what share was reviewed? | `measures` with `from`/`to`, or `share: <step>` |
 | is a checklist in the description filled in, or anything else that needs reading text? | a pack, if one is configured in `divinate.yaml`: `divinate pack <name>` |
-| what changed in the settings since last time? | `divinate ledger`, rows marked `▣`. on github, the `rules history` row also has the changes to rulesets in the period |
+| what changed in the settings since last time? | `divinate ledger`, rows marked `▣`. on github and azure devops, the `rules history` row also has the changes to rulesets and policies in the period |
 
 if a part of the question isn’t in this table, tell the user that divinate
 doesn’t cover it. whether a review was thorough, for example, is something a
@@ -249,8 +249,8 @@ things that can affect an answer:
   the step says `after: commit`.
 - `required` uses the branch settings from the first collection after the
   merge. with a single collection, that means today’s settings. github’s rulesets
-  are the exception when the token can read their history: then it’s the version
-  from the time of the merge.
+  and azure devops’ policies are the exception when the token can read their
+  history: then it’s the version from the time of the merge.
 - on gitlab, a very large merge request (more than 3000 files or 100,000 changed
   lines) can be missing from a check with `paths`, because gitlab cuts off its
   list of files without saying so.

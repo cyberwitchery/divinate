@@ -3,10 +3,10 @@
 divinate knows more the more often it collects. most branch settings are
 recorded as of each collection, so a rule that needs the settings at the time of
 a merge answers `cannot tell` when they changed between the collections around
-it. (github’s rulesets are the exception: they have a history, which divinate
-reads when the token may see it.) and github keeps one year of branch activity
-and one month of bypasses, so older ones can only be checked if they were
-collected in time.
+it. (github’s rulesets and azure devops’ policies are the exception: they have a
+history, which divinate reads when the token may see it.) and github keeps one
+year of branch activity and one month of bypasses, so older ones can only be
+checked if they were collected in time.
 
 a rule with `without: bypass` can only be `kept` on github when the period starts
 at most 28 days before the collection. the default is 90 days, so pass a later

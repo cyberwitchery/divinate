@@ -383,9 +383,9 @@ means nobody. a list that couldn’t be read has a `gap` with the reason instead
 and the statement a note that names it. when no list could be read, the whole
 statement is a gap.
 
-in a collection of one github repository, each branch also has a statement
-with the aspect `rules history`. it holds what each ruleset that governs the
-branch was during the period, from the ruleset’s own history:
+in a collection of one github repository or azure devops project, each branch
+also has a statement with the aspect `rules history`. it holds what each ruleset
+that governs the branch was during the period, from the ruleset’s own history:
 
 ```json
 {
@@ -454,6 +454,16 @@ and `null` when its conditions were others, since divinate doesn’t work out
 which branches they matched. `required_approvals` and `required_checks` are
 what its rules asked for. steps with `at least: required` and `of: required
 checks` use them for the changes merged from `from` to `until`.
+
+on azure devops, `rulesets` holds every policy listed for the branch, also one
+that is optional or switched off, with `policy 7` as its `source` and 7 as its
+`ruleset`. its revisions are the versions. each one has an `actor` with an `id`
+and a `name`, and the policy’s `enabled`, `blocking`, `deleted`, and `settings`
+instead of `target`, `enforcement`, `conditions`, and `rules`. `governs` is
+`false` when it wasn’t enabled and blocking or was deleted. otherwise it’s
+`null` when the `scope` in its settings was another than the policy has now, and
+`true` when it was the same. `created_at` is `null` when the policy’s first
+revision wasn’t read.
 
 ### relations
 

@@ -1,10 +1,11 @@
 //! reading an azure devops organisation or project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::source::build::all;
 use crate::source::reading::{self, diagnostic, failure, percent_encode, Api, Reader};
 use crate::source::{Clock, Fetch, Period, Roots};
 use crate::transcript::{HttpExchange, Termination, Transcript};
@@ -32,6 +33,8 @@ pub const PROJECT: &str = "azure/project/v1";
 pub const REPOSITORIES: &str = "azure/repositories/v1";
 /// the policies that apply to one branch of one repository.
 pub const BRANCH_POLICIES: &str = "azure/branch-policies/v1";
+/// every revision of one policy: what it was, since when, and who made it.
+pub const POLICY_REVISIONS: &str = "azure/policy-revisions/v1";
 /// the pull requests of one project opened in a period.
 pub const PULL_REQUESTS: &str = "azure/pull-requests/v1";
 /// the comment, vote, and status threads of one pull request.
@@ -239,7 +242,33 @@ fn one_project(
         period,
         transcripts,
     )?;
+    policy_revisions(reader, &base, &subject, period, transcripts)?;
     tickets(reader, &base, &subject, period, transcripts)
+}
+
+/// the revisions of each policy that was changed after the start of the
+/// period. what any other one was is in the list of a branch's policies.
+fn policy_revisions(
+    reader: &mut Reader,
+    base: &str,
+    subject: &str,
+    period: &Period,
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let changed = all(transcripts, BRANCH_POLICIES)
+        .flat_map(|policies| super::facts::changed_since(policies, &period.from))
+        .collect::<BTreeSet<_>>();
+    for id in changed.iter().map(u64::to_string) {
+        transcripts.push(reader.read(
+            POLICY_REVISIONS,
+            subject,
+            &[("policy", &id)],
+            format!(
+                "{base}/policy/configurations/{id}/revisions?%24top={PAGE}&%24skip=0&api-version=7.1"
+            ),
+        )?);
+    }
+    Ok(())
 }
 
 /// the pull requests opened or completed in the period, and what happened to each.
@@ -277,7 +306,7 @@ fn changes(
     pulls.dedup_by_key(|pull| pull.number);
     transcripts.extend([opened, completed]);
     // the policies of every other branch a pull request of the period goes into.
-    let mut targets = std::collections::BTreeSet::new();
+    let mut targets = BTreeSet::new();
     for pull in pulls {
         targets.extend(pull.target.clone().map(|target| {
             (

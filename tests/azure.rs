@@ -16,7 +16,7 @@ use divinate::process::{self, Outcome};
 use divinate::record::{self, Collection};
 use divinate::transcript::Transcript;
 use divinate::verify;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 mod common;
 
@@ -115,7 +115,7 @@ fn project(approver: u64) -> Responses {
         ),
         (
             format!("{BASE}/git/policy/configurations?repositoryId={REPOSITORY_ID}&refName=refs%2Fheads%2Fmain&%24top=100&api-version=7.1"),
-            ok(r#"{"count":1,"value":[{"id":7,"isEnabled":true,"isBlocking":true,"isDeleted":false,"type":{"id":"fa4e907d-c16b-4a4c-9dfa-4906e5d171dd","displayName":"Minimum number of reviewers"},"settings":{"minimumApproverCount":1,"creatorVoteCounts":false}}]}"#.to_owned()),
+            ok(r#"{"count":1,"value":[{"id":7,"revision":1,"createdDate":"2025-01-10T12:23:16.1818124Z","isEnabled":true,"isBlocking":true,"isDeleted":false,"type":{"id":"fa4e907d-c16b-4a4c-9dfa-4906e5d171dd","displayName":"Minimum number of reviewers"},"settings":{"minimumApproverCount":1,"creatorVoteCounts":false}}]}"#.to_owned()),
         ),
         (
             format!("{BASE}/git/pullrequests?searchCriteria.status=all&searchCriteria.minTime=2026-01-01T00%3A00%3A00Z&searchCriteria.maxTime=2026-03-27T00%3A00%3A00Z&searchCriteria.queryTimeRangeType=created&%24top=100&%24skip=0&api-version=7.1"),
@@ -845,8 +845,8 @@ fn a_bypass_belongs_to_the_branch_its_pull_request_went_into() {
 }
 
 #[test]
-fn an_organisation_collection_says_nothing_of_bypasses() {
-    let mut responses = project(3);
+fn an_organisation_collection_says_nothing_of_bypasses_or_of_history() {
+    let mut responses = under(&[vec![(LONG_AGO, reviewers(1)), (AFTER_MERGE, reviewers(2))]]);
     responses.insert(
         format!("{ROOT}/_apis/projects?%24top=100&api-version=7.1"),
         (
@@ -854,11 +854,398 @@ fn an_organisation_collection_says_nothing_of_bypasses() {
             format!(r#"{{"count":1,"value":[{{"id":"{PROJECT_ID}","name":"platform"}}]}}"#),
         ),
     );
-    let (collection, _) = common::collect("azure:example", "2026-01-01T00:00:00Z", NOW, |url| {
-        common::answer(responses.get(url), url)
-    });
+    let (collection, transcripts) =
+        common::collect("azure:example", "2026-01-01T00:00:00Z", NOW, |url| {
+            common::answer(responses.get(url), url)
+        });
+    assert_eq!(revisions_read(&transcripts), [] as [&str; 0]);
     let main =
         |aspect: &str| collection.statement_about("azure:example/platform/service@main", aspect);
     assert!(main(aspect::BRANCH_RULES).is_some());
     assert!(main(aspect::BYPASSES).is_none());
+    assert!(main(aspect::RULES_HISTORY).is_none());
+}
+
+const AS_REQUIRED: &str = "process: p\nitems:\n  kind: change\n  when: merged\nsteps:\n  - name: reviewed\n    event: approval\n    at least: required\n    before: merge\n  - name: validated\n    event: check passed\n    of: required checks\n    before: merge\n";
+const MAIN: &str = "azure:example/platform/service@main";
+const START: &str = "2026-01-01T00:00:00Z";
+const LONG_AGO: &str = "2025-06-01T08:00:00.1234567Z";
+const BEFORE_MERGE: &str = "2026-03-19T11:59:59.5Z";
+const AFTER_MERGE: &str = NOW;
+const AFTER_PERIOD: &str = "2026-03-28T00:00:00Z";
+
+/// the revisions of one policy, oldest first: when each was made, and what
+/// the policy was from then on.
+type Revisions = Vec<(&'static str, Value)>;
+
+/// an enabled, blocking policy on main.
+fn policy(kind: &str, setting: &str, value: Value) -> Value {
+    let mut policy = json!({
+        "isEnabled": true,
+        "isBlocking": true,
+        "isDeleted": false,
+        "type": {"id": kind},
+        "settings": {"scope": [{"refName": "refs/heads/main", "matchKind": "Exact", "repositoryId": REPOSITORY_ID}]},
+        "createdBy": serde_json::from_str::<Value>(&user(5)).unwrap(),
+    });
+    policy["settings"][setting] = value;
+    policy
+}
+
+fn reviewers(count: u64) -> Value {
+    let kind = "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd";
+    policy(kind, "minimumApproverCount", count.into())
+}
+
+fn build(name: &str) -> Value {
+    let kind = "0609b952-1397-4640-95ec-e00a01b2c241";
+    policy(kind, "displayName", name.into())
+}
+
+fn with(mut policy: Value, field: &str, value: bool) -> Value {
+    policy[field] = value.into();
+    policy
+}
+
+fn elsewhere(mut policy: Value) -> Value {
+    policy["settings"]["scope"][0]["refName"] = "refs/heads/x".into();
+    policy
+}
+
+fn revisions_of(id: u64, skip: usize) -> String {
+    format!("policy/configurations/{id}/revisions?%24top=100&%24skip={skip}&api-version=7.1")
+}
+
+/// `project` with these policies on main, numbered from 7. revisions are
+/// listed newest first, 100 to a page.
+fn under(policies: &[Revisions]) -> Responses {
+    let mut responses = project(3);
+    let page = |listed: &[Value]| (200, json!({ "value": listed }).to_string());
+    let mut current = Vec::new();
+    for (id, made) in (7..).zip(policies) {
+        let mut revisions = Vec::new();
+        for (number, (at, policy)) in (1..).zip(made) {
+            let mut revision = policy.clone();
+            revision["id"] = id.into();
+            revision["revision"] = number.into();
+            revision["createdDate"] = (*at).into();
+            revisions.insert(0, revision);
+        }
+        current.push(revisions[0].clone());
+        for (listed, skip) in revisions.chunks(100).zip((0..).step_by(100)) {
+            responses.insert(format!("{BASE}/{}", revisions_of(id, skip)), page(listed));
+        }
+    }
+    responses.insert(format!("{BASE}/{POLICIES}"), page(&current));
+    responses
+}
+
+/// the policy of each request for revisions.
+fn revisions_read(transcripts: &[Transcript]) -> Vec<&str> {
+    transcripts
+        .iter()
+        .filter(|read| read.contents.resource == "azure/policy-revisions/v1")
+        .flat_map(|read| vec![read.parameter("policy").unwrap(); read.contents.exchanges.len()])
+        .collect()
+}
+
+/// leave one revision of policy 7 out of its list.
+fn without(responses: &mut Responses, number: u64) {
+    edit(responses, &revisions_of(7, 0), |listing| {
+        let listed = listing["value"].as_array_mut().unwrap();
+        listed.retain(|revision| revision["revision"] != number);
+    });
+}
+
+/// what comes of these policies: the policy of each request for revisions, the
+/// row `rules history`, and the outcomes.
+fn held(policies: &[Revisions], change: Change) -> String {
+    let mut responses = under(policies);
+    change(&mut responses);
+    let (collection, transcripts) = collect(&responses);
+    let history = collection.statement_about(MAIN, aspect::RULES_HISTORY);
+    let report = process::check(&load(AS_REQUIRED), &collection, &[]).unwrap();
+    let outcomes = report.rows[0].outcomes.iter().map(Outcome::label);
+    format!(
+        "[{}] {}: {}",
+        revisions_read(&transcripts).join(", "),
+        summary(history.unwrap()),
+        outcomes.collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// a policy that asked for one approval until after the merge, and now for two.
+fn raised() -> Revisions {
+    vec![(LONG_AGO, reviewers(1)), (AFTER_MERGE, reviewers(2))]
+}
+
+fn lowered() -> Revisions {
+    vec![(LONG_AGO, reviewers(2)), (AFTER_MERGE, reviewers(1))]
+}
+
+fn renamed() -> Revisions {
+    vec![(LONG_AGO, build("ci")), (AFTER_MERGE, build("tests"))]
+}
+
+/// a policy that asked for one approval, for two at the merge, and now for one.
+fn raised_for_a_while() -> Revisions {
+    vec![
+        (LONG_AGO, reviewers(1)),
+        (BEFORE_MERGE, reviewers(2)),
+        (AFTER_MERGE, reviewers(1)),
+    ]
+}
+
+#[test]
+fn a_pull_request_is_held_to_each_policy_as_it_was_at_its_merge() {
+    let since = |then: Value| vec![vec![(LONG_AGO, then), (AFTER_MERGE, reviewers(2))]];
+    let until = |now: Value| vec![vec![(LONG_AGO, reviewers(2)), (AFTER_MERGE, now)]];
+    for (case, policies, expected) in [
+        (
+            "raised since",
+            vec![raised()],
+            "[7] policy 7 changed once: kept, n/a",
+        ),
+        (
+            "lowered since",
+            vec![lowered()],
+            "[7] policy 7 changed once: broken, n/a",
+        ),
+        (
+            "raised before the merge, lowered since",
+            vec![raised_for_a_while()],
+            "[7] policy 7 changed 2 times: broken, n/a",
+        ),
+        (
+            "switched off since",
+            until(with(reviewers(2), "isEnabled", false)),
+            "[7] policy 7 changed once: broken, n/a",
+        ),
+        (
+            "deleted since, and still listed",
+            until(with(reviewers(2), "isDeleted", true)),
+            "[7] policy 7 changed once: broken, n/a",
+        ),
+        (
+            "optional then",
+            since(with(reviewers(2), "isBlocking", false)),
+            "[7] policy 7 changed once: kept, n/a",
+        ),
+        (
+            "deleted then",
+            since(with(reviewers(2), "isDeleted", true)),
+            "[7] policy 7 changed once: kept, n/a",
+        ),
+        (
+            "approvals for other branches then",
+            since(elsewhere(reviewers(2))),
+            "[7] policy 7 changed once: cannot tell, n/a",
+        ),
+        (
+            "a build for other branches then",
+            since(elsewhere(build("ci"))),
+            "[7] policy 7 changed once: kept, cannot tell",
+        ),
+        (
+            "two policies, one lowered since",
+            vec![lowered(), vec![(LONG_AGO, reviewers(1))]],
+            "[7] policy 7 changed once; policy 8 unchanged: broken, n/a",
+        ),
+        (
+            "a build renamed since",
+            vec![renamed()],
+            "[7] policy 7 changed once: kept, kept",
+        ),
+    ] {
+        assert_eq!(held(&policies, |_| {}), expected, "{case}");
+    }
+}
+
+#[test]
+fn revisions_are_read_only_when_a_policy_was_changed_after_the_start() {
+    for (case, policies, expected) in [
+        (
+            "no policies",
+            vec![],
+            "[] no rules with a history: kept, n/a",
+        ),
+        (
+            "changed as the period starts",
+            vec![vec![(LONG_AGO, reviewers(2)), (START, reviewers(1))]],
+            "[] policy 7 unchanged: kept, n/a",
+        ),
+        (
+            "made after the merge",
+            vec![vec![(AFTER_MERGE, reviewers(2))]],
+            "[] policy 7 made after the start, 1 version listed: kept, n/a",
+        ),
+        (
+            "made after the period",
+            vec![vec![(AFTER_PERIOD, reviewers(2))]],
+            "[] policy 7 made after the start, no versions listed: kept, n/a",
+        ),
+        (
+            "raised after the period",
+            vec![vec![(LONG_AGO, reviewers(1)), (AFTER_PERIOD, reviewers(2))]],
+            "[7] policy 7 unchanged: kept, n/a",
+        ),
+        (
+            "two pages of revisions",
+            vec![[raised(), vec![(AFTER_MERGE, reviewers(2)); 100]].concat()],
+            "[7, 7] policy 7 changed 101 times: kept, n/a",
+        ),
+    ] {
+        assert_eq!(held(&policies, |_| {}), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_policy_whose_history_is_not_known_counts_as_it_is_now() {
+    let refuse: Change = |found| {
+        found.insert(format!("{BASE}/{}", revisions_of(7, 0)), refused());
+    };
+    let cases: [(&str, Vec<Revisions>, Change, &str); 8] = [
+        (
+            "its revisions refused",
+            vec![raised()],
+            refuse,
+            "[7] gap: policy 7: not authenticated: HTTP 401: TF400813: broken, n/a",
+        ),
+        (
+            "the revisions of one of two refused",
+            vec![raised(), renamed()],
+            refuse,
+            "[7, 8] policy 7 not read; policy 8 changed once: broken, kept",
+        ),
+        (
+            "a revision of the period missing",
+            vec![raised_for_a_while()],
+            |found| without(found, 2),
+            "[7] gap: policy 7: revision 2 was not read: kept, n/a",
+        ),
+        (
+            "a revision missing before one made after the period",
+            vec![[raised(), vec![(AFTER_PERIOD, reviewers(1))]].concat()],
+            |found| without(found, 2),
+            "[7] gap: policy 7: revision 2 was not read: kept, n/a",
+        ),
+        (
+            "no revision by the start",
+            vec![raised_for_a_while()],
+            |found| without(found, 1),
+            "[7] gap: policy 7: its revisions do not reach the start of the period: kept, n/a",
+        ),
+        (
+            "missing revisions that were replaced by the start",
+            vec![[vec![(LONG_AGO, reviewers(2)); 3], raised()].concat()],
+            |found| {
+                without(found, 1);
+                without(found, 3);
+            },
+            "[7] policy 7 changed once: kept, n/a",
+        ),
+        (
+            "a revision without a time",
+            vec![raised()],
+            |found| {
+                edit(found, &revisions_of(7, 0), |listing| {
+                    listing["value"][1]["createdDate"] = LONG_AGO.trim_end_matches('Z').into();
+                });
+            },
+            "[7] gap: policy 7: a revision does not say when it was made: broken, n/a",
+        ),
+        (
+            "the list of policies refused",
+            vec![raised()],
+            |found| {
+                found.insert(format!("{BASE}/{POLICIES}"), refused());
+            },
+            "[] gap: not authenticated: HTTP 401: TF400813: cannot tell, cannot tell",
+        ),
+    ];
+    for (case, policies, change, expected) in cases {
+        assert_eq!(held(&policies, change), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_policy_on_two_branches_has_its_revisions_read_once() {
+    let mut responses = under(&[
+        vec![
+            (LONG_AGO, build("ci")),
+            (BEFORE_MERGE, elsewhere(build("tests"))),
+        ],
+        raised(),
+        vec![(LONG_AGO, build("a")), (LONG_AGO, build("lint"))],
+    ]);
+    into_release(&mut responses, 13, refused());
+    let release = |url: &str| format!("{BASE}/{url}").replace("Fmain&", "Frelease&");
+    let policies = responses[&format!("{BASE}/{POLICIES}")].clone();
+    responses.insert(release(POLICIES), policies);
+    edit(&mut responses, POLICIES, drop_second);
+    let (collection, transcripts) = collect(&responses);
+    assert_eq!(revisions_read(&transcripts), ["7", "8"]);
+    let about = |branch: &str| {
+        let branch = format!("azure:example/platform/service@{branch}");
+        let statement = collection.statement_about(&branch, aspect::RULES_HISTORY);
+        statement.unwrap()
+    };
+    for (branch, policies) in [("main", vec!["7"]), ("release", vec!["7", "8"])] {
+        let cited = about(branch).transcripts.iter().map(|id| {
+            let read = transcripts.iter().find(|read| &read.id == id).unwrap();
+            let about = read.parameter("policy").or(read.parameter("branch"));
+            (read.contents.resource.as_str(), about.unwrap())
+        });
+        let mut expected = vec![("azure/branch-policies/v1", branch)];
+        expected.extend(policies.iter().map(|id| ("azure/policy-revisions/v1", *id)));
+        assert_eq!(cited.collect::<Vec<_>>(), expected);
+    }
+    let version = |governs: Value, number: u64, at: &str, policy: &Value| {
+        json!({
+            "governs": governs,
+            "required_approvals": null,
+            "required_checks": [policy["settings"]["displayName"]],
+            "version": number,
+            "updated_at": at,
+            "actor": {"id": "00000000-0000-0000-0000-000000000005", "name": "user5@example.org"},
+            "enabled": true,
+            "blocking": true,
+            "deleted": false,
+            "settings": policy["settings"],
+        })
+    };
+    // only release has policy 8, and the first revision of policy 9 isn't read.
+    let (made, changed) = ("2025-06-01T08:00:00.123Z", "2026-03-19T11:59:59.500Z");
+    assert_eq!(
+        about("main").reading.value().unwrap(),
+        &json!({"branch": "main", "rulesets": [
+            {
+                "source": "policy 7",
+                "ruleset": 7,
+                "history": {
+                    "from": START,
+                    "until": NOW,
+                    "created_at": made,
+                    "updated_at": changed,
+                    "before": version(Value::Null, 1, made, &build("ci")),
+                    "changes": [version(true.into(), 2, changed, &elsewhere(build("tests")))],
+                },
+            },
+            {
+                "source": "policy 9",
+                "ruleset": 9,
+                "history": {
+                    "from": START,
+                    "until": NOW,
+                    "created_at": null,
+                    "updated_at": made,
+                    "before": version(true.into(), 2, made, &build("lint")),
+                    "changes": [],
+                },
+            },
+        ]})
+    );
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
 }

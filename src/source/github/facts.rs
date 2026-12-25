@@ -534,35 +534,9 @@ fn history_statement(
             None => Err("the rule does not name its ruleset".to_owned()),
             Some(id) => ruleset_history(id, rulesets, histories, &mut from)?,
         };
-        entries.push(match history {
-            Ok(history) => json!({ "source": source, "ruleset": id, "history": history }),
-            Err(reason) => json!({ "source": source, "ruleset": id, "gap": reason }),
-        });
+        entries.push((source, id, history));
     }
-    let unread = entries
-        .iter()
-        .filter_map(|entry| Some((entry["source"].as_str()?, entry["gap"].as_str()?)))
-        .collect::<Vec<_>>();
-    if !entries.is_empty() && unread.len() == entries.len() {
-        let reasons = unread
-            .iter()
-            .map(|(source, reason)| format!("{source}: {reason}"))
-            .collect::<Vec<_>>();
-        let reading = Reading::gap(reasons.join("; "));
-        return Ok(state(about, aspect::RULES_HISTORY, reading, &from));
-    }
-    let note = (!unread.is_empty()).then(|| {
-        let sources = unread.iter().map(|(source, _)| *source).collect::<Vec<_>>();
-        format!("the history of {} is not known", sources.join(", "))
-    });
-    let mut statement = state(
-        about,
-        aspect::RULES_HISTORY,
-        Reading::recorded(json!({ "branch": branch, "rulesets": entries }))?,
-        &from,
-    );
-    statement.note = note;
-    Ok(statement)
+    build::rules_history(about, branch, entries, &from)
 }
 
 /// one ruleset as it was by the start of the period and after each change

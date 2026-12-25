@@ -5,11 +5,16 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use time::OffsetDateTime;
 
-use super::capture::{BRANCH_POLICIES, ORGANISATION, PROJECT, PROJECTS, REPOSITORIES};
+use super::capture::{
+    BRANCH_POLICIES, ORGANISATION, POLICY_REVISIONS, PROJECT, PROJECTS, PULL_REQUESTS, REPOSITORIES,
+};
+use super::work::{actor, moment_value};
 use super::HOST;
 use crate::error::{Error, Result};
 use crate::model::{aspect, kind, Derived, Entity, Reading, Statement};
+use crate::parse_time;
 use crate::source::build::{self, all, find, not_expected, peek, single, state};
 use crate::source::work::Work;
 use crate::transcript::Transcript;
@@ -70,6 +75,28 @@ pub(super) fn values(listing: &Transcript) -> Vec<Value> {
 pub(super) fn project_id(about: &Transcript) -> Option<String> {
     let id = peek(about)?["id"].as_str()?.to_owned();
     is_uuid(&id).then_some(id)
+}
+
+/// the ids of the policies of a branch that were changed after `start`.
+pub(super) fn changed_since(policies: &Transcript, start: &str) -> Vec<u64> {
+    let Ok(start) = parse_time(start) else {
+        return Vec::new();
+    };
+    values(policies)
+        .iter()
+        .filter(|policy| replaced_since(policy, start))
+        .filter_map(|policy| policy["id"].as_u64())
+        .collect()
+}
+
+/// whether a policy's current revision replaced another one after `start`.
+fn replaced_since(policy: &Value, start: OffsetDateTime) -> bool {
+    policy["revision"].as_u64() > Some(1) && made(policy).is_some_and(|made| made > start)
+}
+
+/// when a revision was made: its `createdDate` is its own, not its policy's.
+fn made(revision: &Value) -> Option<OffsetDateTime> {
+    parse_time(revision["createdDate"].as_str()?).ok()
 }
 
 pub(super) fn is_uuid(value: &str) -> bool {
@@ -173,7 +200,7 @@ fn derive_organisation(
         derived
             .statements
             .push(project_statement(&entity.uid, &project, listing)?);
-        repositories(&entity, transcripts, derived)?;
+        repositories(&entity, transcripts, None, derived)?;
         members.push(entity.uid.clone());
         derived.entities.push(entity);
     }
@@ -215,7 +242,8 @@ fn derive_project(
     derived
         .statements
         .push(project_statement(&entity.uid, &project, about)?);
-    let names = repositories(&entity, transcripts, derived)?;
+    let histories = Histories::of(transcripts);
+    let names = repositories(&entity, transcripts, histories.as_ref(), derived)?;
     let branches = derived
         .entities
         .iter()
@@ -230,11 +258,33 @@ fn derive_project(
     Ok(())
 }
 
+/// the period a project was read for, and the revisions read of its policies.
+struct Histories<'a> {
+    from: &'a str,
+    until: &'a str,
+    revisions: BTreeMap<u64, &'a Transcript>,
+}
+
+impl<'a> Histories<'a> {
+    fn of(transcripts: &'a [Transcript]) -> Option<Self> {
+        let period = find(transcripts, PULL_REQUESTS)?;
+        Some(Self {
+            from: period.parameter("from")?,
+            until: period.parameter("until")?,
+            revisions: all(transcripts, POLICY_REVISIONS)
+                .filter_map(|read| Some((read.parameter("policy")?.parse().ok()?, read)))
+                .collect(),
+        })
+    }
+}
+
 /// the repositories of one project and the default branch of each. returns
-/// the name of each repository by its id.
+/// the name of each repository by its id. with `histories`, each branch also
+/// gets what its policies were during the period.
 fn repositories(
     project: &Entity,
     transcripts: &[Transcript],
+    histories: Option<&Histories>,
     derived: &mut Derived,
 ) -> Result<BTreeMap<String, String>> {
     let mut names = BTreeMap::new();
@@ -302,7 +352,7 @@ fn repositories(
         );
         derived
             .statements
-            .extend(branch_statements(&branch.uid, name, policies)?);
+            .extend(branch_statements(&branch.uid, name, policies, histories)?);
         derived.entities.push(branch);
     }
     Ok(names)
@@ -310,7 +360,12 @@ fn repositories(
 
 /// what the policies on a branch require. azure devops selects the policies
 /// that apply to the branch itself, including those set for a whole project.
-fn branch_statements(about: &str, branch: &str, policies: &Transcript) -> Result<Vec<Statement>> {
+fn branch_statements(
+    about: &str,
+    branch: &str,
+    policies: &Transcript,
+    histories: Option<&Histories>,
+) -> Result<Vec<Statement>> {
     let statement = |aspect: &str, reading| state(about, aspect, reading, &[policies]);
     if let Some(reason) = policies.contents.termination.gap() {
         return Ok([
@@ -318,58 +373,31 @@ fn branch_statements(about: &str, branch: &str, policies: &Transcript) -> Result
             aspect::REVIEW_POLICY,
             aspect::REQUIRED_CHECKS,
         ]
-        .iter()
+        .into_iter()
+        .chain(histories.map(|_| aspect::RULES_HISTORY))
         .map(|aspect| statement(aspect, Reading::gap(reason.clone())))
         .collect());
     }
-    let mut found = values(policies)
-        .into_iter()
-        .filter(|policy| policy["isDeleted"] != Value::Bool(true))
-        .collect::<Vec<_>>();
-    found.sort_by_key(|policy| {
+    let mut listed = values(policies);
+    listed.sort_by_key(|policy| {
         (
             policy["type"]["displayName"].as_str().map(str::to_owned),
             policy["id"].as_u64(),
         )
     });
-    // a policy holds a merge back only when it is enabled and blocking. one
-    // that is enabled and not blocking is advice.
-    let binding = |policy: &&Value| {
-        policy["isEnabled"] == Value::Bool(true) && policy["isBlocking"] == Value::Bool(true)
-    };
-    let mut requirements = Vec::new();
-    let mut checks = Vec::new();
-    for policy in found.iter().filter(binding) {
-        let settings = &policy["settings"];
-        let source = format!("policy {}", policy["id"]);
-        match policy["type"]["id"].as_str() {
-            Some(MINIMUM_REVIEWERS) => requirements.push(json!({
-                "source": source,
-                "required_approvals": settings["minimumApproverCount"],
-                "author_may_approve": settings["creatorVoteCounts"],
-                "reset_approvals_on_push": settings["resetOnSourcePush"],
-                "last_pusher_may_not_approve": settings["blockLastPusherVote"],
-            })),
-            Some(BUILD_VALIDATION) => checks.push(json!({
-                "context": settings["displayName"].as_str().map_or_else(
-                    || format!("build definition {}", settings["buildDefinitionId"]),
-                    str::to_owned,
-                ),
-                "source": source,
-            })),
-            _ => {
-                if let Some(status) = settings["statusName"].as_str() {
-                    let context = match settings["statusGenre"].as_str() {
-                        Some(genre) => format!("{genre}/{status}"),
-                        None => status.to_owned(),
-                    };
-                    checks.push(json!({ "context": context, "source": source }));
-                }
-            }
-        }
-    }
-    let rules = found
+    let history = histories
+        .map(|histories| history_statement(about, branch, policies, &listed, histories))
+        .transpose()?;
+    let binding = || listed.iter().filter(|policy| binding(policy));
+    let requirements = binding().filter_map(review_requirement).collect::<Vec<_>>();
+    let checks = binding()
+        .filter_map(|policy| {
+            Some(json!({ "context": required_check(policy)?, "source": source(policy) }))
+        })
+        .collect::<Vec<_>>();
+    let rules = listed
         .iter()
+        .filter(|policy| policy["isDeleted"] != Value::Bool(true))
         .map(|policy| {
             json!({
                 "type": policy["type"]["displayName"],
@@ -380,7 +408,7 @@ fn branch_statements(about: &str, branch: &str, policies: &Transcript) -> Result
             })
         })
         .collect::<Vec<_>>();
-    Ok(vec![
+    let mut statements = vec![
         statement(
             aspect::BRANCH_RULES,
             Reading::recorded(json!({ "branch": branch, "rules": rules }))?,
@@ -393,7 +421,158 @@ fn branch_statements(about: &str, branch: &str, policies: &Transcript) -> Result
             aspect::REQUIRED_CHECKS,
             Reading::recorded(json!({ "branch": branch, "checks": checks }))?,
         ),
-    ])
+    ];
+    statements.extend(history);
+    Ok(statements)
+}
+
+/// what the statements about a branch call a policy.
+fn source(policy: &Value) -> String {
+    format!("policy {}", policy["id"])
+}
+
+/// whether a policy holds a merge back. one that is enabled and not blocking
+/// is advice.
+fn binding(policy: &Value) -> bool {
+    policy["isEnabled"] == Value::Bool(true)
+        && policy["isBlocking"] == Value::Bool(true)
+        && policy["isDeleted"] != Value::Bool(true)
+}
+
+/// the approvals a policy asks for, if it is one about their number.
+fn review_requirement(policy: &Value) -> Option<Value> {
+    let settings = &policy["settings"];
+    (policy["type"]["id"] == MINIMUM_REVIEWERS).then(|| {
+        json!({
+            "source": source(policy),
+            "required_approvals": settings["minimumApproverCount"],
+            "author_may_approve": settings["creatorVoteCounts"],
+            "reset_approvals_on_push": settings["resetOnSourcePush"],
+            "last_pusher_may_not_approve": settings["blockLastPusherVote"],
+        })
+    })
+}
+
+/// the name of the check a policy asks for, if it asks for one.
+fn required_check(policy: &Value) -> Option<String> {
+    let settings = &policy["settings"];
+    let text = |name: &str| settings[name].as_str().map(str::to_owned);
+    match policy["type"]["id"].as_str() {
+        Some(MINIMUM_REVIEWERS) => None,
+        Some(BUILD_VALIDATION) => Some(
+            text("displayName")
+                .unwrap_or_else(|| format!("build definition {}", settings["buildDefinitionId"])),
+        ),
+        _ => {
+            let status = text("statusName")?;
+            Some(match text("statusGenre") {
+                Some(genre) => format!("{genre}/{status}"),
+                None => status,
+            })
+        }
+    }
+}
+
+/// what each policy listed for a branch was during the period.
+fn history_statement(
+    about: &str,
+    branch: &str,
+    policies: &Transcript,
+    listed: &[Value],
+    histories: &Histories,
+) -> Result<Statement> {
+    let mut from = vec![policies];
+    let mut entries = Vec::new();
+    for policy in listed {
+        let history = policy_history(policy, histories, &mut from);
+        entries.push((source(policy), policy["id"].as_u64(), history));
+    }
+    build::rules_history(about, branch, entries, &from)
+}
+
+/// one policy as it was by the start of the period and after each change in
+/// it, or why that is not known.
+fn policy_history<'a>(
+    policy: &Value,
+    histories: &Histories<'a>,
+    from: &mut Vec<&'a Transcript>,
+) -> std::result::Result<Value, String> {
+    let time = |time: &str| parse_time(time).map_err(|error| error.to_string());
+    let (start, end) = (time(histories.from)?, time(histories.until)?);
+    let mut revisions = vec![policy.clone()];
+    if replaced_since(policy, start) {
+        let read = policy["id"]
+            .as_u64()
+            .and_then(|id| histories.revisions.get(&id));
+        let read = read.ok_or("its revisions were not read")?;
+        from.push(read);
+        if let Some(reason) = read.contents.termination.gap() {
+            return Err(reason);
+        }
+        revisions.extend(values(read));
+    }
+    let mut timed = revisions
+        .iter()
+        .map(|revision| Some((revision["revision"].as_u64()?, made(revision)?, revision)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("a revision does not say when it was made")?;
+    timed.sort_by_key(|(number, ..)| *number);
+    timed.dedup_by_key(|(number, ..)| *number);
+    let by = |time| {
+        timed
+            .iter()
+            .rposition(|(_, made, _)| *made <= time)
+            .map_or(0, |last| last + 1)
+    };
+    let changed = by(start);
+    let after = by(end).max(changed);
+    if changed == 0 && timed[0].0 != 1 {
+        return Err("its revisions do not reach the start of the period".into());
+    }
+    // a revision missing from these may have been made in the period.
+    let known = &timed[changed.saturating_sub(1)..timed.len().min(after + 1)];
+    if let Some(gap) = known.windows(2).find(|pair| pair[0].0 + 1 != pair[1].0) {
+        return Err(format!("revision {} was not read", gap[0].0 + 1));
+    }
+    let versions = |range: std::ops::Range<usize>| {
+        let revisions = timed[range].iter();
+        revisions
+            .map(|(_, _, revision)| version(revision, policy))
+            .collect::<Vec<_>>()
+    };
+    let first = timed.first().filter(|(number, ..)| *number == 1);
+    Ok(json!({
+        "from": histories.from,
+        "until": histories.until,
+        "created_at": first.map(|(_, _, first)| moment_value(&first["createdDate"])),
+        "updated_at": moment_value(&policy["createdDate"]),
+        "before": versions(changed.saturating_sub(1)..changed).pop(),
+        "changes": versions(changed..after),
+    }))
+}
+
+/// one revision of a policy. whether a binding one with another scope than
+/// `now` governed the branch is not known.
+fn version(revision: &Value, now: &Value) -> Value {
+    let governs = if binding(revision) {
+        (revision["settings"]["scope"] == now["settings"]["scope"]).then_some(true)
+    } else {
+        Some(false)
+    };
+    let approvals = review_requirement(revision).map(|asked| asked["required_approvals"].clone());
+    let who = actor(&revision["createdBy"]);
+    json!({
+        "governs": governs,
+        "required_approvals": approvals,
+        "required_checks": required_check(revision).into_iter().collect::<Vec<_>>(),
+        "version": revision["revision"],
+        "updated_at": moment_value(&revision["createdDate"]),
+        "actor": who.map(|who| json!({ "id": who.id, "name": who.login })),
+        "enabled": revision["isEnabled"],
+        "blocking": revision["isBlocking"],
+        "deleted": revision["isDeleted"],
+        "settings": revision["settings"],
+    })
 }
 
 #[cfg(test)]
