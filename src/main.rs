@@ -84,7 +84,8 @@ enum Command {
         /// the scope `--last` looks at; defaults to the scope of the latest collection
         #[arg(long, requires = "last")]
         scope: Option<String>,
-        /// summarise the latest collection of every scope in the record instead
+        /// summarise the latest collection of every scope in the record instead,
+        /// and name the repositories of each organisation that have none
         #[arg(long)]
         all: bool,
         /// print the outcomes as json: one report, or a list of them with
@@ -163,6 +164,7 @@ fn run(command: Command, packs: &Configured) -> Result<()> {
                 &collections,
                 positions,
                 collection.as_deref(),
+                all,
                 json,
                 packs,
             )
@@ -242,12 +244,14 @@ fn offered(name: &str, packs: &Configured) -> Result<()> {
 }
 
 /// check process definitions against one collection in full, or against
-/// the collections at `positions` as a summary each.
+/// the collections at `positions` as a summary each. when those are `all`
+/// scopes, the repositories of an organisation are set against the others.
 fn check(
     definitions: &[process::Process],
     collections: &[Collection],
     positions: Option<Vec<usize>>,
     collection: Option<&str>,
+    all: bool,
     json: bool,
     packs: &Configured,
 ) -> Result<()> {
@@ -292,6 +296,18 @@ fn check(
                 .collect::<Result<Vec<_>>>()?,
         );
     }
+    if all {
+        let latest = positions
+            .iter()
+            .map(|position| &collections[*position])
+            .collect::<Vec<_>>();
+        let repositories = process::repositories(&latest);
+        for reports in &mut summaries {
+            for (report, found) in reports.iter_mut().zip(&repositories) {
+                report.repositories.clone_from(found);
+            }
+        }
+    }
     if json {
         match summaries.as_slice() {
             [reports] => println!("{}", to_json(reports)?),
@@ -303,6 +319,10 @@ fn check(
                 println!();
             }
             print!("{}", terminal::text(&process::summary(reports)));
+        }
+        // every definition is checked against the same collections.
+        if let Some(reports) = summaries.first() {
+            print!("{}", terminal::text(&process::population(reports)));
         }
     }
     Ok(())

@@ -102,6 +102,9 @@ no verdicts.
   `broken`, not `pending`
 - `check` prints what the record notes about the lists its items come from,
   such as a scanner that isn't set up
+- `check --all` ends with the repositories of each organisation that was
+  collected as a whole: how many have a collection of their own, and the name of
+  each one that has none, with whether it is archived or a fork
 - on github, compare the branches read with the commit of each deployment of
   the period, and let a step ask for it with `commit: on a protected branch`,
   as for a release

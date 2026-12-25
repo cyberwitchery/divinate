@@ -69,6 +69,45 @@ for each of them says `0 records`. collect that repository and the ones after
 it again later. the new collections are the ones `check` uses, and the old
 ones stay where they are.
 
+to see which repositories were never collected, collect the organisation as well
+(`divinate collect github:acme`). `check --all` then ends with its list of
+repositories, and names each one that wasn’t collected:
+
+```console
+$ divinate check change-governance.yaml --all
+...
+
+repositories of github:acme · as of 2026-03-27T00:00:00Z
+  8 listed: 2 collected, 4 with no collection, 2 that could not be read
+  note: 8 listed, but the organisation reports 9
+  github:acme/billing     could not be read (rate limited: HTTP 429: API rate limit exceeded)
+  github:acme/tools       no collection
+  github:acme/website     could not be read (rate limited: HTTP 429: API rate limit exceeded)
+  github:acme/charts      no collection, fork
+  github:acme/attic       no collection, archived
+  github:acme/base-image  no collection, archived, fork
+  github:acme/prototype   collected, not on the list, archived
+```
+
+- a repository is **collected** when a collection has a list of what happened in
+  it, such as its tickets or pull requests. the collection of the organisation
+  has none, so it doesn’t count. on azure devops, the collection of a project
+  counts for each repository it read. the latest collection counts however old it
+  is, and even when it was cut off after its first list. its summary, further up,
+  has the date, and says `cannot tell` where a rule needed something that wasn’t
+  read.
+- one that **could not be read** has a collection without any such list, usually
+  because of a rate limit. collect it again.
+- one that is **not on the list** has a collection and belongs to the
+  organisation. it was made after the list was read, was moved or deleted before
+  that, or your token doesn’t see it in the list.
+- a **note** says that the list may be incomplete, and **cannot tell** that it, or
+  the list of one project, couldn’t be read. a repository that is missing from the
+  list and has no collection isn’t named anywhere.
+
+divinate goes by the platform’s id, so a renamed repository isn’t missing. only
+one that couldn’t be read has no id, and is found by its name.
+
 ## what comes from where
 
 divinate uses the same words on every platform. this is what they stand for:
