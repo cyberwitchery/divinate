@@ -438,6 +438,21 @@ pub(crate) fn percent_encode(value: &str) -> String {
         .collect()
 }
 
+/// what a percent-encoded part of a url stands for, unless its encoding is broken.
+pub(crate) fn percent_decode(value: &str) -> Option<String> {
+    let mut parts = value.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (hex, rest) = part.split_at_checked(2)?;
+        if !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+            return None;
+        }
+        bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        bytes.extend(rest.bytes());
+    }
+    String::from_utf8(bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,6 +564,22 @@ mod tests {
     #[test]
     fn a_branch_name_is_encoded_as_one_path_segment() {
         assert_eq!(percent_encode("release/1.x"), "release%2F1.x");
+    }
+
+    #[test]
+    fn a_percent_encoded_name_is_decoded_or_refused() {
+        for (encoded, name) in [
+            ("1%2E141%2e0+a%25", Some("1.141.0+a%")),
+            ("gitlab-org%2Fcli", Some("gitlab-org/cli")),
+            ("%C3%BC", Some("ü")),
+            ("%", None),
+            ("a%2", None),
+            ("%+5", None),
+            ("%2ü", None),
+            ("%FF", None),
+        ] {
+            assert_eq!(percent_decode(encoded).as_deref(), name, "{encoded}");
+        }
     }
 
     #[test]

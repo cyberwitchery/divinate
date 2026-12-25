@@ -3,16 +3,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::capture::{
     APPROVALS, CLOSED_BY, COMMIT, DIFFS, ISSUES, JOBS, MERGED, MERGE_REQUESTS, NOTES, PIPELINES,
-    RELEASES, STATE_EVENTS,
+    PROTECTED_BRANCHES, STATE_EVENTS,
 };
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::source::build::{find, items, list, object_id, single, Span};
-use crate::source::work::{Actor, Details, Happened, Item, Reference, Release, Target, Work};
+use crate::source::work::{Actor, Details, Happened, Item, Reference, Target, Work};
 use crate::transcript::Transcript;
 
 /// the issues or merge requests a listing names, by their project-level
@@ -144,6 +144,18 @@ pub(super) fn targets(transcripts: &[Transcript]) -> BTreeSet<String> {
         .iter()
         .filter_map(|change| change["target_branch"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// the branches the record of a project has: its default branch, and those the
+/// merge requests merged in the period went into.
+pub(super) fn branches(transcripts: &[Transcript]) -> BTreeSet<String> {
+    let settings = find(transcripts, PROTECTED_BRANCHES);
+    let Some(default) = settings.and_then(|read| read.parameter("branch")) else {
+        return BTreeSet::new();
+    };
+    let mut names = targets(transcripts);
+    names.insert(default.to_owned());
+    names
 }
 
 /// the merge requests a listing says were merged in its period.
@@ -300,54 +312,6 @@ fn paths(diffs: Option<&Transcript>) -> std::result::Result<Vec<String>, String>
     paths.sort();
     paths.dedup();
     Ok(paths)
-}
-
-/// derive the releases of one project released in the period. gitlab names
-/// a release by its tag, and lists the links attached to it.
-pub(super) fn releases(
-    project: &Entity,
-    project_id: u64,
-    transcripts: &[Transcript],
-    work: &mut Work,
-) -> Result<()> {
-    let Some(listing) = find(transcripts, RELEASES) else {
-        return Ok(());
-    };
-    let period = Span::of(listing);
-    for release in items(listing) {
-        let (Some(tag), Some(released_at)) = (
-            release["tag_name"].as_str(),
-            release["released_at"].as_str(),
-        ) else {
-            continue;
-        };
-        if release["upcoming_release"] == Value::Bool(true)
-            || !period.holds(&release["released_at"])
-        {
-            continue;
-        }
-        let assets = release["assets"]["links"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|link| json!({ "name": link["name"], "kind": link["link_type"] }))
-            .collect();
-        work.release(
-            Release {
-                id: format!("{project_id}/{tag}"),
-                name: format!("{} release {tag}", project.name),
-                tag: release["tag_name"].clone(),
-                title: release["name"].clone(),
-                prerelease: Value::Null,
-                published_at: released_at.to_owned(),
-                author: actor(&release["author"]),
-                assets,
-            },
-            aspect::RELEASES,
-            listing,
-        )?;
-    }
-    work.population(kind::RELEASE, aspect::RELEASES, &[listing])
 }
 
 pub(super) fn actor(user: &Value) -> Option<Actor> {

@@ -71,7 +71,7 @@ some more things to keep in mind:
 | were changes to sensitive files approved by certain people? | `items.paths` with a pattern, and a step with `by: [account, ...]` (github and gitlab) |
 | does every pull request carry one of a set of labels? | a step with `label: [...]` |
 | does every release have an sbom or a signature attached? | steps on `kind: release` with `asset: '<pattern>'` (github and gitlab) |
-| was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance`, `build: succeeded`, or `commit: on a protected branch` (github only) |
+| was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance` (github only), `build: succeeded`, or `commit: on a protected branch` (github and gitlab) |
 | did only certain people publish releases? | `kind: release` with `event: published` and `by: [account, ...]`. a release that someone else published shows up as `pending`, not `broken`, so list those as well |
 | was every deployment to an environment approved? | `kind: deployment` with `label: <environment>` and `event: approval` (github only) |
 | how long does it take to close a ticket? what share was reviewed? | `measures` with `from`/`to`, or `share: <step>` |
