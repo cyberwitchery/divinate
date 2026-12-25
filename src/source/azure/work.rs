@@ -133,11 +133,11 @@ fn moment(value: &Value) -> Option<String> {
     ))
 }
 
-fn moment_value(value: &Value) -> Value {
+pub(super) fn moment_value(value: &Value) -> Value {
     moment(value).map_or(Value::Null, Value::String)
 }
 
-fn actor(identity: &Value) -> Option<Actor> {
+pub(super) fn actor(identity: &Value) -> Option<Actor> {
     let name = if identity["uniqueName"].is_string() {
         &identity["uniqueName"]
     } else {

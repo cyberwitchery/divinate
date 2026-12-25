@@ -119,7 +119,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | review policy | branch protection and rulesets | approval settings and approval rules | branch policies |
 | required checks | branch protection and rulesets | the project’s merge settings | build and status policies |
 | who may bypass a branch’s rules | branch protection and the bypass lists of rulesets | not read | not read |
-| how a branch’s rules changed in the period | ruleset history | not read | not read |
+| how a branch’s rules changed in the period | ruleset history | not read | policy revisions |
 | checks on a change | check runs and commit statuses | pipelines and their jobs | policy evaluations |
 | branch updates | the branch’s activity | push events | pushes |
 | updates that bypassed a branch’s rules | rule suites | not read | the completion of each pull request |
@@ -332,6 +332,13 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   minimum number of reviewers counts for `review policy`, and build and status
   policies count for `required checks`. any other policy, such as required
   reviewers, only shows up under `branch rules`.
+- **policy history.** when divinate reads one project, it reads the revisions
+  of each policy that was changed after the start of the period. that is one
+  request per 100 revisions, once per project however many branches the policy
+  is on. for every other policy, the list of policies already says what it was.
+  a policy is a gap when its revisions can’t be read or don’t reach back to the
+  start of the period. one that was deleted isn’t in the list, so it has no
+  history.
 - **checks.** divinate reads how the build and status policies judged a pull
   request. a pipeline that no policy asks for isn’t read. a build policy without
   a display name, and a status policy whose status has a genre, are required

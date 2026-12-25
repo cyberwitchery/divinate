@@ -116,7 +116,7 @@ fn rules_summary(value: &Value) -> String {
 fn history_summary(value: &Value) -> String {
     let rulesets = items(value, "rulesets");
     if rulesets.is_empty() {
-        return "no rulesets".into();
+        return "no rules with a history".into();
     }
     let parts = rulesets.iter().map(|ruleset| {
         let source = ruleset["source"].as_str().unwrap_or("unknown source");

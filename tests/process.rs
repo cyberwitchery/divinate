@@ -4292,15 +4292,8 @@ fn a_change_is_held_to_each_ruleset_as_it_was_at_its_merge() {
     let unmet = |at: &'static str| (at, "active", ON_MAIN, 2, "deploy");
     let met_at = |at: &'static str| (at, "active", ON_MAIN, 1, "build");
     let off = |at: &'static str| (at, "disabled", ON_MAIN, 2, "deploy");
-    let moved = |at: &'static str| {
-        (
-            at,
-            "active",
-            r#"{"ref_name":{"include":["refs/heads/x"],"exclude":[]}}"#,
-            2,
-            "deploy",
-        )
-    };
+    let elsewhere = r#"{"ref_name":{"include":["refs/heads/x"],"exclude":[]}}"#;
+    let moved = |at: &'static str| (at, "active", elsewhere, 2, "deploy");
     for (created, versions, expected) in [
         (LONG_AGO, vec![met], ["kept", "kept"]),
         // what was asked for after the merge does not count against it, or for it.
@@ -4333,6 +4326,15 @@ fn a_change_is_held_to_each_ruleset_as_it_was_at_its_merge() {
             LONG_AGO,
             vec![moved(LONG_AGO), met_at(AFTER_MERGE)],
             ["cannot tell", "cannot tell"],
+        ),
+        // it asked for no approvals, so whether it governed main changes nothing for them.
+        (
+            LONG_AGO,
+            vec![
+                (LONG_AGO, "active", elsewhere, 0, "deploy"),
+                met_at(AFTER_MERGE),
+            ],
+            ["kept", "cannot tell"],
         ),
         (
             "2026-02-01T00:00:00Z",

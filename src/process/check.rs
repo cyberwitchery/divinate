@@ -1694,7 +1694,7 @@ impl<'a> Index<'a> {
         }
         let then = merged.map_or_else(
             || Ok(BTreeMap::new()),
-            |merged| self.rulesets_at(target, branch, merged),
+            |merged| self.rulesets_at(target, branch, aspect, merged),
         )?;
         // the policy without the rulesets that are known by their history.
         let sampled = |statement: &Statement| {
@@ -1739,12 +1739,13 @@ impl<'a> Index<'a> {
 
     /// the rulesets of a branch whose history covers a merge, by what the
     /// policies call them, each with the version that governed the branch then
-    /// or `None` when it did not. an outcome when a ruleset is known to have
-    /// changed since, and not what it was.
+    /// or `None` when it did not, or asked for nothing of this aspect. an
+    /// outcome when a ruleset is known to have changed since, and not what it was.
     fn rulesets_at(
         &self,
         target: &Entity,
         branch: &str,
+        aspect: &str,
         merged: OffsetDateTime,
     ) -> std::result::Result<BTreeMap<&'a str, Option<&'a Value>>, Outcome> {
         let mut found = BTreeMap::new();
@@ -1754,13 +1755,19 @@ impl<'a> Index<'a> {
             .and_then(|statement| statement.reading.value())
             .and_then(|value| value["rulesets"].as_array());
         let time = |value: &Value| value.as_str().and_then(|time| parse_time(time).ok());
+        let asks = |version: &Value| {
+            if aspect == aspect::REVIEW_POLICY {
+                version["required_approvals"].as_u64() > Some(0)
+            } else {
+                version["required_checks"] != json!([])
+            }
+        };
         for ruleset in rulesets.into_iter().flatten() {
             let history = &ruleset["history"];
-            let (Some(source), Some(from), Some(until), Some(created)) = (
+            let (Some(source), Some(from), Some(until)) = (
                 ruleset["source"].as_str(),
                 time(&history["from"]),
                 time(&history["until"]),
-                time(&history["created_at"]),
             ) else {
                 continue;
             };
@@ -1775,8 +1782,12 @@ impl<'a> Index<'a> {
                 .find(|version| time(&version["updated_at"]).is_some_and(|made| made <= merged))
                 .or_else(|| Some(&history["before"]).filter(|before| before.is_object()));
             let governed = match version {
-                None if created > merged => None,
-                Some(version) if version["governs"].as_bool() == Some(false) => None,
+                None if time(&history["created_at"]).is_some_and(|created| created > merged) => {
+                    None
+                }
+                Some(version) if version["governs"].as_bool() == Some(false) || !asks(version) => {
+                    None
+                }
                 Some(version) if version["governs"].as_bool() == Some(true) => Some(version),
                 _ => {
                     return Err(Outcome::CannotTell(format!(

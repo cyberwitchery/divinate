@@ -20,6 +20,9 @@ no verdicts.
   is a gap with the reason
 - on github, hold a merged change to each ruleset as it was at the merge, where
   its history could be read, instead of as it was when it was next collected
+- on azure devops, read how each branch policy of a project changed in the
+  period, and hold a merged pull request to the policies as they were at its
+  merge
 - `show` says a ruleset was made after the start of the period, with how many
   of its versions github still lists, not that it is unchanged or changed
 - record every statement as a value or as a gap with its reason, and keep every

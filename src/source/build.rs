@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use time::OffsetDateTime;
 
 use crate::error::{Error, Result};
-use crate::model::{uid, Class, Entity, Interval, Population, Reading, Statement};
+use crate::model::{aspect, uid, Class, Entity, Interval, Population, Reading, Statement};
 use crate::parse_time;
 use crate::transcript::Transcript;
 
@@ -106,6 +106,45 @@ pub(crate) fn population(
         of: of.into(),
         interval,
     });
+    Ok(statement)
+}
+
+/// what each set of rules on a branch was during a period, by what the policies
+/// call it and its id. the statement is a gap when no history is known.
+pub(crate) fn rules_history(
+    about: &str,
+    branch: &str,
+    histories: Vec<(String, Option<u64>, std::result::Result<Value, String>)>,
+    from: &[&Transcript],
+) -> Result<Statement> {
+    let mut entries = Vec::new();
+    let mut unread = Vec::new();
+    for (source, id, history) in histories {
+        entries.push(match &history {
+            Ok(history) => json!({ "source": source, "ruleset": id, "history": history }),
+            Err(reason) => json!({ "source": source, "ruleset": id, "gap": reason }),
+        });
+        unread.extend(history.err().map(|reason| (source, reason)));
+    }
+    if !entries.is_empty() && unread.len() == entries.len() {
+        let reasons = unread
+            .iter()
+            .map(|(source, reason)| format!("{source}: {reason}"))
+            .collect::<Vec<_>>();
+        let reading = Reading::gap(reasons.join("; "));
+        return Ok(state(about, aspect::RULES_HISTORY, reading, from));
+    }
+    let mut statement = state(
+        about,
+        aspect::RULES_HISTORY,
+        Reading::recorded(json!({ "branch": branch, "rulesets": entries }))?,
+        from,
+    );
+    if !unread.is_empty() {
+        let sources = unread.into_iter().map(|(source, _)| source);
+        let sources = sources.collect::<Vec<_>>().join(", ");
+        statement.note = Some(format!("the history of {sources} is not known"));
+    }
     Ok(statement)
 }
 

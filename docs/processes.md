@@ -799,16 +799,18 @@ with `--all`, the report of an organisation’s collection also has
 - without `into`, `when: merged` picks the pull requests merged into any
   branch.
 - `required` uses the branch settings as they were at the merge, as far as the
-  platform keeps their history. on github, a collection of one repository has
-  the history of each ruleset that governs the branch now, and the step uses
-  the version that was in force at the merge. when a ruleset is known to have
-  changed since the merge and what it asked for then isn’t known, the step
+  platform keeps their history. a collection of one github repository has the
+  history of each ruleset that governs the branch now, and a collection of one
+  azure devops project the history of each policy on it. the step uses the
+  version that was in force at the merge. when a ruleset or policy is known to
+  have changed since the merge and what it asked for then isn’t known, the step
   answers `cannot tell`.
 - for everything without a history, such as github’s classic branch
-  protection, a ruleset whose history the token can’t read, and every setting
-  on gitlab and azure devops, `required` uses the settings from the first
-  collection after the merge. if the collection before the merge had
-  different ones, divinate doesn’t know which applied and the step answers
-  `cannot tell`. collecting more often makes that rarer.
-- a ruleset that was deleted after the merge has no history either. only a
-  collection from before it was deleted shows that it was there.
+  protection, a ruleset or policy whose history the token can’t read, and every
+  setting on gitlab, `required` uses the settings from the first collection
+  after the merge. if the collection before the merge had different ones,
+  divinate doesn’t know which applied and the step answers `cannot tell`.
+  collecting more often makes that rarer.
+- a ruleset or policy that was deleted after the merge, or that no longer covers
+  the branch, has no history either. only a collection from before that shows
+  that it was there.
