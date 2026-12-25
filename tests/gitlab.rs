@@ -776,6 +776,24 @@ fn one_rebased_merge_accounts_for_the_push_nearest_to_it() {
 }
 
 #[test]
+fn a_nearer_push_without_an_answer_may_be_the_merge() {
+    // someone pushes a commit of the merge request just before the period ends,
+    // and gitlab rebases and merges it just after.
+    let merge = (3, "main", "2026-03-27T00:05:02.000Z", [HEAD, "", ""]);
+    let by_hand = (41, "2026-03-26T23:50:00.000Z", EARLIER);
+    let mut responses = updated(
+        &[merge],
+        &[by_hand, (42, "2026-03-27T00:05:00.000Z", REBASED)],
+    );
+    responses.insert(belongs(EARLIER), tied(&[3]));
+    responses.insert(belongs(REBASED), tied(&[3]));
+    assert_eq!(direct(&responses, "main").0, [41]);
+    responses.insert(belongs(REBASED), forbidden());
+    let reason = "permission denied: HTTP 403: 403 Forbidden";
+    assert_eq!(direct(&responses, "main"), unknown(reason));
+}
+
+#[test]
 fn the_updates_cite_what_told_a_merge_from_a_push() {
     // beside the lists: nothing, the state events, or the lookup of the commit.
     for (left, commits, cited) in [
@@ -793,18 +811,27 @@ fn the_updates_cite_what_told_a_merge_from_a_push() {
 }
 
 #[test]
-fn updates_need_the_whole_list_of_merges() {
-    let mut responses = updated(&[], &[(41, PUSHED, DIRECT)]);
-    for (url, answer) in &mut responses {
-        if url.contains("state=merged") {
-            *answer = forbidden();
+fn updates_need_the_whole_lists_of_pushes_and_merges() {
+    for list in ["/events?action=pushed", "state=merged"] {
+        let mut responses = updated(&[], &[(41, PUSHED, DIRECT)]);
+        for (url, answer) in &mut responses {
+            if url.contains(list) {
+                *answer = forbidden();
+            }
         }
+        let reason = "its updates could not be read (permission denied: HTTP 403: 403 Forbidden)";
+        assert_eq!(
+            direct(&responses, "main"),
+            (vec![], Outcome::CannotTell(reason.into()))
+        );
     }
-    let reason = "its updates could not be read (permission denied: HTTP 403: 403 Forbidden)";
-    assert_eq!(
-        direct(&responses, "main"),
-        (vec![], Outcome::CannotTell(reason.into()))
-    );
+}
+
+#[test]
+fn gitlab_may_date_a_merge_before_the_push_it_made() {
+    let merge = (3, "main", "2026-03-19T11:57:35.000Z", [HEAD, MERGE, ""]);
+    let responses = updated(&[merge], &[(41, PUSHED, MERGE)]);
+    assert_eq!(direct(&responses, "main"), (vec![], Outcome::Kept));
 }
 
 #[test]

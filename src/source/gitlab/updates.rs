@@ -191,17 +191,26 @@ pub(super) fn derive(branch: &Entity, transcripts: &[Transcript], work: &mut Wor
         untied.insert(push.id, (push.at, belongs_to(answer)));
     }
     // of the pushes that ended on a commit of one merge request, gitlab made
-    // the nearest to its merge.
-    let nearest = |(merged, change): &(OffsetDateTime, Value)| {
-        let id = change["id"].as_u64()?;
-        untied
+    // the nearest to its merge. a nearer one without an answer may be that push.
+    let mut made = BTreeMap::<_, Vec<_>>::new();
+    for (merged, change) in &updates.rebased {
+        let of_it = |ids: &BTreeSet<_>| change["id"].as_u64().is_some_and(|id| ids.contains(&id));
+        let mut near = untied
             .iter()
-            .filter(|(_, (_, ids))| ids.as_ref().is_ok_and(|ids| ids.contains(&id)))
-            .filter_map(|(push, (at, _))| Some((apart(*at, *merged)?, *push)))
-            .min()
-    };
-    let made = updates.rebased.iter().filter_map(nearest);
-    let made = made.map(|(_, push)| push).collect::<BTreeSet<_>>();
+            .filter_map(|(push, (at, ids))| Some((apart(*at, *merged)?, *push, ids)))
+            .collect::<Vec<_>>();
+        near.sort();
+        if let Some(nearest) = near
+            .iter()
+            .position(|(_, _, ids)| ids.as_ref().is_ok_and(of_it))
+        {
+            let unanswered = near[..nearest]
+                .iter()
+                .find_map(|(_, _, ids)| ids.as_ref().err());
+            let told = unanswered.map_or(Ok(true), |reason| Err(reason.clone()));
+            made.entry(near[nearest].1).or_default().push(told);
+        }
+    }
     let events = by_item(transcripts, STATE_EVENTS);
     let period = Span::of(pushes);
     let (mut happened, mut unknown) = (Vec::new(), Vec::new());
@@ -211,7 +220,8 @@ pub(super) fn derive(branch: &Entity, transcripts: &[Transcript], work: &mut Wor
         }
         let mut told = Vec::new();
         if let Some((_, ids)) = untied.get(&push.id) {
-            told.push(ids.clone().map(|_| made.contains(&push.id)));
+            told.push(ids.clone().map(|_| false));
+            told.extend(made.remove(&push.id).unwrap_or_default());
         }
         for change in &push.merges {
             told.push(if let Some(known) = by_commits(change) {

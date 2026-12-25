@@ -249,7 +249,8 @@ back to `GITLAB_TOKEN`.
   into the branch and the push left the commit of that merge there. one merge
   request accounts for one push. when somebody pushes the commits of a merge
   request to the branch by hand, gitlab marks it as merged too, and divinate
-  counts a `push`. force pushes look like ordinary pushes.
+  counts a `push`. force pushes look like ordinary pushes. gitlab lists a push to
+  more than three branches at once without their names, so divinate doesn’t see it.
 
   for two kinds of merge, the list of merge requests isn’t enough. a merge
   commit can be gitlab’s or somebody’s own, and the merge request’s state events
