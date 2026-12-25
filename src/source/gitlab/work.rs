@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::capture::{
     APPROVALS, CLOSED_BY, COMMIT, DIFFS, ISSUES, JOBS, MERGED, MERGE_REQUESTS, NOTES, PIPELINES,
-    PUSHES, RELEASES, STATE_EVENTS,
+    RELEASES, STATE_EVENTS,
 };
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
@@ -160,7 +160,7 @@ fn merged(listing: &Transcript) -> Vec<Value> {
 }
 
 /// the readings of one resource, by the name of the item they are about.
-fn by_item<'a>(
+pub(super) fn by_item<'a>(
     transcripts: &'a [Transcript],
     resource: &str,
 ) -> BTreeMap<&'a str, Vec<&'a Transcript>> {
@@ -350,58 +350,7 @@ pub(super) fn releases(
     work.population(kind::RELEASE, aspect::RELEASES, &[listing])
 }
 
-/// derive every update of one branch during the period. gitlab does
-/// not say whether a push merged a merge request, so a push counts as a merge
-/// when it ends on a commit of a merged merge request.
-pub(super) fn updates(branch: &Entity, transcripts: &[Transcript], work: &mut Work) -> Result<()> {
-    let Some(pushes) = find(transcripts, PUSHES) else {
-        return Ok(());
-    };
-    let name = branch.name.rsplit_once('@').map_or("", |(_, name)| name);
-    let period = Span::of(pushes);
-    let merged = find(transcripts, MERGED);
-    let unread = pushes.contents.termination.gap().or_else(|| match merged {
-        None => Some("the merged merge requests were not read".to_owned()),
-        Some(merged) => merged.contents.termination.gap(),
-    });
-    let happened = if let Some(reason) = unread {
-        Err(reason)
-    } else {
-        let commits = merged
-            .map(items)
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|change| {
-                ["merge_commit_sha", "squash_commit_sha", "sha"]
-                    .map(|field| change[field].as_str().map(str::to_owned))
-            })
-            .flatten()
-            .collect::<BTreeSet<_>>();
-        Ok(items(pushes)
-            .iter()
-            .filter_map(|push| {
-                let data = &push["push_data"];
-                let on_branch = data["ref_type"] == "branch"
-                    && data["ref"] == name
-                    && data["action"] == "pushed"
-                    && period.holds(&push["created_at"]);
-                let kind = if commits.contains(data["commit_to"].as_str()?) {
-                    event::MERGE
-                } else {
-                    event::PUSH
-                };
-                let id = format!("push/{}", push["id"].as_u64()?);
-                on_branch.then(|| {
-                    Happened::new(kind, id, push["created_at"].as_str().unwrap_or_default())
-                        .by(actor(&push["author"]))
-                })
-            })
-            .collect())
-    };
-    work.updates(branch, happened, None, pushes)
-}
-
-fn actor(user: &Value) -> Option<Actor> {
+pub(super) fn actor(user: &Value) -> Option<Actor> {
     Some(Actor {
         id: user["id"].as_u64()?.to_string(),
         login: user["username"].as_str()?.to_owned(),

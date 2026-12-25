@@ -357,7 +357,7 @@ pub(super) fn updates(
         if let Some(completed) = completed {
             bypasses(branch, &happened, pushes, completed, &pulls, &threads, work)?;
         }
-        work.updates(branch, happened, None, pushes)?;
+        work.updates(branch, happened, None, &[pushes])?;
     }
     Ok(())
 }

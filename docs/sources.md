@@ -284,11 +284,32 @@ back to `GITLAB_TOKEN`.
   divinate has their names and no sizes or checksums. a release dated in the
   future is left out.
 - **merges.** gitlab’s push events don’t say whether a push was a merge.
-  divinate counts a push as a merge when it ends on a commit of a merged merge
-  request. force pushes look like ordinary pushes.
-- **how long it takes.** gitlab.com slows down clients that ask a lot in a
-  short time. divinate waits when it’s told to, and a project with a few
-  hundred merge requests can take several minutes.
+  divinate counts a push as a merge when gitlab itself merged a merge request
+  into the branch and the push left the commit of that merge there. one merge
+  request accounts for one push. when somebody pushes the commits of a merge
+  request to the branch by hand, gitlab marks it as merged too, and divinate
+  counts a `push`. force pushes look like ordinary pushes. gitlab lists a push to
+  more than three branches at once without their names, so divinate doesn’t see it.
+
+  for two kinds of merge, the list of merge requests isn’t enough. a merge
+  commit can be gitlab’s or somebody’s own, and the merge request’s state events
+  say which, since april 2024. and when gitlab rebases a merge request before a
+  fast-forward, as it can on a merge train, the list doesn’t have the commit
+  that was left, so divinate asks gitlab which merge requests it belongs to.
+  when one of these answers is missing, the `updates` row has a note, and
+  `without: push` is `cannot tell` unless there was another push. that includes
+  the state events of a merge request that was merged just after the period.
+- **how long it takes.** expect three requests per issue opened in the period
+  and about six per merge request in it, more when it has several pipelines. a
+  push that ends on no commit from the list of merge requests takes one more
+  when gitlab merged a rebased one within an hour of it. over 12 public projects
+  with 2,236 pushes to their default branches, that was 283 requests, all in four
+  of them.
+
+  gitlab.com allows an account on the free plan 100 requests a minute and 5,000
+  an hour, see [its limits](https://docs.gitlab.com/user/gitlab_com/rate_limits/).
+  so a project with 300 merge requests can take 20 minutes. divinate waits when
+  it’s told to wait two minutes or less.
 
 ## azure devops
 

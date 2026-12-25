@@ -125,5 +125,10 @@ no verdicts.
   request, or on a merge gitlab made from it. one that passed on an earlier
   commit kept a step that asks for `pipeline`. `collect` reads each commit gitlab
   made for a merged results pipeline or a merge train to tell which it was
+- on gitlab, count a push to a branch as a merge only when gitlab itself merged a
+  merge request into it. a merge that gitlab rebased first was counted as a push,
+  so `without: push` was broken without one, and a merge request's commits pushed
+  by hand were counted as a merge, so it could be kept after a direct push. where
+  gitlab doesn't say which it was, the rule is `cannot tell`
 - remove claims and their five results, the dossier, the earlier pack protocol, the
   manifest import, and the release workflow
