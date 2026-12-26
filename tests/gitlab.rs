@@ -1002,6 +1002,26 @@ fn a_release_is_kept_when_a_protected_branch_holds_its_commit() {
 }
 
 #[test]
+fn a_branch_with_a_comma_in_its_name_is_not_compared() {
+    let mut responses = updated(&[(3, "x,main", MERGED, [HEAD, "", SQUASH])], &[]);
+    let listing = format!("{API}/projects/7/releases?per_page=100");
+    responses.insert(listing, page(&[&release("v1", &commit(RELEASED), "")]));
+    let rules = format!("{API}/projects/7/protected_branches?per_page=100");
+    responses.insert(rules, page(&[r#"{"name":"x,main"}"#]));
+    // asked about `x,main`, gitlab answers for `x` and `main`.
+    for branch in ["main", "x%2Cmain"] {
+        responses.insert(merge_base(branch), (200, commit(RELEASED)));
+    }
+    let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
+    let expected = json!([
+        { "branch": "gitlab.com/branch/7/main", "name": "main", "contains": true },
+        { "branch": "gitlab.com/branch/7/x,main", "name": "x,main", "gap": "it was not compared" },
+    ]);
+    assert_eq!(made_from.reading.value().unwrap()["branches"], expected);
+    assert_eq!(outcome.label(), "cannot tell");
+}
+
+#[test]
 fn only_the_commits_gitlab_lists_for_the_releases_of_the_period_are_compared() {
     let (this, other) = (commit(RELEASED), commit(EARLIER));
     let mut responses = releasing(&[
@@ -1164,6 +1184,11 @@ fn the_pipeline_of_a_file_is_known_only_from_whole_lists() {
     let bare = one.split(r#","pipelines""#).next().unwrap().to_owned() + "}";
     let none = bare.replace('}', r#","pipelines":[]}"#);
     let unsaid = one.replace(r#""status":"success","#, "");
+    let both = |first: &str, second: &str| {
+        let (_, pipeline) = second.split_once(r#""pipelines":["#).unwrap();
+        first.replace("]}", &format!(",{pipeline}"))
+    };
+    let (mixed, reversed) = (both(&one, &two), both(&two, &one));
     let (tool, again) = (package(70, "tool", "1.0"), package(71, "tool", "1.0"));
     let (tools, older) = (package(69, "tools", "1.0"), package(68, "tool", "1.0.1"));
     let (more_tools, more_files) = (&*format!("{TOOLS}&page=2"), &*format!("{FILES}&page=2"));
@@ -1184,6 +1209,8 @@ fn the_pipeline_of_a_file_is_known_only_from_whole_lists() {
         (vec![(FILES, page(&[&bare]))], no_pipeline),
         (vec![(FILES, page(&[&none]))], no_pipeline),
         (vec![(FILES, page(&[&unsaid]))], no_status),
+        (vec![(FILES, page(&[&mixed]))], Ok("success failed")),
+        (vec![(FILES, page(&[&reversed]))], Ok("failed success")),
         (vec![(more_files, page(&[&two]))], Ok("failed")),
         (vec![(more_files, forbidden())], Err(&*files_unread)),
         (vec![(TOOLS, page(&[&tools, &older, &tool]))], Ok("success")),
@@ -1202,7 +1229,10 @@ fn the_pipeline_of_a_file_is_known_only_from_whole_lists() {
         let (files, outcome) = built(&responses);
         let run = &files[0]["runs"][0];
         let gap = files[0]["gap"].as_str().or(run["gap"].as_str());
-        let found = gap.map_or_else(|| Ok(run["conclusion"].as_str().unwrap()), Err);
+        let runs = files[0]["runs"].as_array().into_iter().flatten();
+        let ended = runs.filter_map(|run| run["conclusion"].as_str());
+        let ended = ended.collect::<Vec<_>>().join(" ");
+        let found = gap.map_or_else(|| Ok(&*ended), Err);
         assert_eq!(found, said);
         let answer = match said {
             Ok("success") => "kept",

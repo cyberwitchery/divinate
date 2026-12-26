@@ -283,11 +283,14 @@ back to `GITLAB_TOKEN`.
 - **releases.** what’s attached to a gitlab release is a list of links, so
   divinate has their names and no sizes or checksums. a release dated in the
   future is left out.
-- **release commits.** the list of releases has the commit of each. gitlab leaves
-  it out for someone who may not read the project’s code, and then it’s a gap.
-  divinate asks for the merge base of that commit and each branch whose settings
-  it read, once per commit. when that is the commit itself, the branch’s history
-  holds it. that is as of the collection.
+- **release commits.** the list of releases has the commit of each. a release
+  created on gitlab keeps the commit it was created from, even when its tag moves
+  later. gitlab leaves the commit out for someone who may not read the project’s
+  code, and then it’s a gap. divinate asks for the merge base of that commit and
+  each branch whose settings it read, once per commit. when that is the commit
+  itself, the branch’s history holds it. that is as of the collection. a branch
+  with a comma in its name isn’t compared, since gitlab would split the name and
+  answer for its parts.
 - **builds.** a link of a release can be to a file in a generic package, with or
   without directories before its name:
   `https://gitlab.com/api/v4/projects/{project}/packages/generic/{package}/{version}/{file}`.
@@ -298,7 +301,8 @@ back to `GITLAB_TOKEN`.
   anything else, such as a job’s artifacts, another project, or another host,
   and when gitlab doesn’t list its package, for example because it’s hidden. it
   also has one when gitlab lists no pipeline for it: it was uploaded without
-  one, or you may not read the project’s pipelines. gitlab doesn’t say which.
+  one, the pipeline has been deleted since, or you may not read the project’s
+  pipelines. gitlab doesn’t say which.
 - **merges.** gitlab’s push events don’t say whether a push was a merge.
   divinate counts a push as a merge when gitlab itself merged a merge request
   into the branch and the push left the commit of that merge there. one merge
