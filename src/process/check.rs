@@ -982,6 +982,7 @@ impl<'a> Index<'a> {
 
     /// whether classic protection or a ruleset governs a branch: classic
     /// protection says it is protected, or the branch has at least one rule.
+    /// gitlab has no rules beside its protected branches.
     fn protected(&self, branch: &Entity) -> std::result::Result<bool, Outcome> {
         let rules = self.branch_reading(branch, aspect::BRANCH_RULES);
         let protection = self.branch_reading(branch, aspect::BRANCH_PROTECTION);
@@ -996,7 +997,9 @@ impl<'a> Index<'a> {
         if governed || classic {
             return Ok(true);
         }
-        rules?;
+        if host(branch) != source::gitlab::HOST.id {
+            rules?;
+        }
         protection?;
         Ok(false)
     }
@@ -1123,7 +1126,7 @@ impl<'a> Index<'a> {
     /// whether a branch has a setting, from what the source recorded about
     /// its protection. the error is the outcome when that cannot be read.
     fn setting(&self, setting: Setting, branch: &Entity) -> Told {
-        let host = branch.uid.split('/').next().unwrap_or_default();
+        let host = host(branch);
         let github = host == source::github::HOST.id;
         let gitlab = host == source::gitlab::HOST.id;
         let unrecorded = |what: &str| {
@@ -1921,6 +1924,11 @@ fn run_name(run: &Value) -> String {
         Some(attempt) => format!("run {} attempt {attempt} of {repository}", run["id"]),
         None => format!("run {} of {repository}", run["id"]),
     }
+}
+
+/// the source an entity belongs to, as its id names it.
+fn host(entity: &Entity) -> &str {
+    entity.uid.split('/').next().unwrap_or_default()
 }
 
 fn at(event: &Entity) -> Result<OffsetDateTime> {

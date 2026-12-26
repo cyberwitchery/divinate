@@ -71,7 +71,7 @@ some more things to keep in mind:
 | were changes to sensitive files approved by certain people? | `items.paths` with a pattern, and a step with `by: [account, ...]` (github and gitlab) |
 | does every pull request carry one of a set of labels? | a step with `label: [...]` |
 | does every release have an sbom or a signature attached? | steps on `kind: release` with `asset: '<pattern>'` (github and gitlab) |
-| was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance`, `build: succeeded`, or `commit: on a protected branch` (github only) |
+| was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance` (github only), `build: succeeded`, or `commit: on a protected branch` (github and gitlab) |
 | did only certain people publish releases? | `kind: release` with `event: published` and `by: [account, ...]`. a release that someone else published shows up as `pending`, not `broken`, so list those as well |
 | was every deployment to an environment approved? | `kind: deployment` with `label: <environment>` and `event: approval` (github only) |
 | how long does it take to close a ticket? what share was reviewed? | `measures` with `from`/`to`, or `share: <step>` |
@@ -170,8 +170,8 @@ branches:
 - `named: [build, sast]` asks for one event per name, which is how to ask
   for ci checks by name.
 - a step with `label:` or `asset:` instead of `event:` asks for a label on
-  the item, or a file attached to a release. `attestation:`, `build:`, and
-  `commit:` also replace `event:`, on a release from github. none of them goes
+  the item, or a file attached to a release. on a release, `build:`, `commit:`,
+  and `attestation:` (github only) also replace `event:`. none of them goes
   with `by`, `within`, `before`, `after`, `at least`, `of`, or `named`.
 - patterns use `*` and `?`. quote a pattern that starts with `*`.
 - `uses: <pack>/<check>` hands the judging to a pack. packs are declared in

@@ -199,6 +199,13 @@ pub(crate) fn all<'a>(
         .filter(move |transcript| transcript.contents.resource == resource)
 }
 
+/// add a reading to those something was read from, once.
+pub(crate) fn cite<'a>(read: &mut Vec<&'a Transcript>, reading: &'a Transcript) {
+    if !read.iter().any(|known| known.id == reading.id) {
+        read.push(reading);
+    }
+}
+
 /// the items of every page that holds a list. a page that holds something
 /// else adds nothing.
 pub(crate) fn items(transcript: &Transcript) -> Vec<Value> {

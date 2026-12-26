@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use divinate::facts::summary;
-use divinate::model::aspect;
+use divinate::model::{aspect, Statement};
 use divinate::process::{self, Outcome};
 use divinate::record::{self, Collection};
 use divinate::source;
+use divinate::source::gitlab::{MERGE_BASE, PACKAGES, PACKAGE_FILES};
 use divinate::transcript::Transcript;
 use divinate::verify;
+use serde_json::{json, Value};
 
 mod common;
 
@@ -94,13 +96,17 @@ fn project(approver: u64) -> Responses {
     ])
 }
 
+/// a list goes on with the page 2 the responses hold for it, if any.
 fn collect(responses: &Responses) -> (Collection, Vec<Transcript>) {
-    common::collect(
-        "gitlab:example/platform/service",
-        "2026-01-01T00:00:00Z",
-        NOW,
-        |url| common::answer(responses.get(url), url),
-    )
+    let scope = "gitlab:example/platform/service";
+    common::collect(scope, "2026-01-01T00:00:00Z", NOW, |url| {
+        let (status, mut headers, body) = common::answer(responses.get(url), url);
+        let next = format!("{url}&page=2");
+        if responses.contains_key(&next) {
+            headers.insert("link".into(), format!("<{next}>; rel=\"next\""));
+        }
+        (status, headers, body)
+    })
 }
 
 fn outcomes(collection: &Collection) -> Vec<&'static str> {
@@ -871,6 +877,397 @@ fn a_merge_request_is_read_with_its_files_and_a_project_with_its_releases() {
     let state = tempfile::tempdir().unwrap();
     record::store(state.path(), &collection, &transcripts).unwrap();
     verify::verify(state.path()).unwrap();
+}
+
+/// the commit a release was made from.
+const RELEASED: &str = "31c6e755eec2dab1fdc048e9ba6b03be920b8e7a";
+const FROM_PROTECTED: &str = "commit: on a protected branch";
+const BUILT: &str = "build: succeeded";
+
+/// a release of the period, with the commit gitlab lists for it and its links.
+fn release(tag: &str, commit: &str, links: &str) -> String {
+    format!(
+        r#"{{"tag_name":"{tag}","name":"{tag}","released_at":"2026-03-20T10:00:00.000Z","upcoming_release":false,"author":{},"commit":{commit},"assets":{{"links":[{links}]}}}}"#,
+        user(2)
+    )
+}
+
+fn page(items: &[&str]) -> (u16, String) {
+    (200, format!("[{}]", items.join(",")))
+}
+
+/// the project with these releases, and a merge request merged into `release/2`.
+fn releasing(releases: &[&str]) -> Responses {
+    let mut responses = updated(&[(3, "release/2", MERGED, [HEAD, "", SQUASH])], &[]);
+    let listing = format!("{API}/projects/7/releases?per_page=100");
+    responses.insert(listing, page(releases));
+    responses
+}
+
+/// what a step says of each release, by its tag.
+fn of_releases(collection: &Collection, step: &str) -> BTreeMap<String, Outcome> {
+    let definition =
+        format!("process: p\nitems:\n  kind: release\nsteps:\n  - name: s\n    {step}\n");
+    let definition = process::parse(&definition, std::path::Path::new("inline")).unwrap();
+    let report = process::check(&definition, collection, &[]).unwrap();
+    let rows = report.rows.into_iter().map(|mut row| {
+        let tag = row.item.rsplit(' ').next().unwrap().to_owned();
+        (tag, row.outcomes.remove(0))
+    });
+    rows.collect()
+}
+
+/// what the record says of the release v1 and what a step does. the collection
+/// is also stored and derived again.
+fn asked(responses: &Responses, aspect: &str, step: &str) -> (Statement, Outcome) {
+    let (collection, transcripts) = collect(responses);
+    let directory = tempfile::tempdir().unwrap();
+    record::store(directory.path(), &collection, &transcripts).unwrap();
+    verify::verify(directory.path()).unwrap();
+    let name = "gitlab:example/platform/service release v1";
+    let statement = collection.statement_about(name, aspect).unwrap().clone();
+    let outcome = of_releases(&collection, step).remove("v1").unwrap();
+    (statement, outcome)
+}
+
+/// what a step says of v1 when a collection lacks the readings of `resource`,
+/// of which there are `count`.
+fn without(responses: &Responses, resource: &str, count: usize, step: &str) -> Outcome {
+    let (_, mut transcripts) = collect(responses);
+    let all = transcripts.len();
+    transcripts.retain(|read| read.contents.resource != resource);
+    assert_eq!(all - transcripts.len(), count);
+    let scope = "gitlab:example/platform/service";
+    let collection = record::seal(scope, NOW.into(), NOW.into(), &transcripts).unwrap();
+    of_releases(&collection, step).remove("v1").unwrap()
+}
+
+/// where gitlab says what a branch and the commit of a release have in common.
+fn merge_base(branch: &str) -> String {
+    format!("{API}/projects/7/repository/merge_base?refs%5B%5D={RELEASED}&refs%5B%5D=refs%2Fheads%2F{branch}")
+}
+
+fn commit(sha: &str) -> String {
+    format!(r#"{{"id":"{sha}","short_id":"{}"}}"#, &sha[..8])
+}
+
+#[test]
+fn a_release_is_kept_when_a_protected_branch_holds_its_commit() {
+    let answered = |status: u16, said: &str| (status, format!(r#"{{"message":"{said}"}}"#));
+    let (held, older) = ((200, commit(RELEASED)), (200, commit(EARLIER)));
+    let unrelated = answered(404, "404 Merge Base Not Found");
+    let hidden = answered(404, "404 Project Not Found");
+    let gone = answered(400, "Could not find ref: refs/heads/release/2");
+    let (denied, odd) = (forbidden(), answered(200, "OK"));
+    let is_gone = Err("failed: HTTP 400: Could not find ref: refs/heads/release/2");
+    let is_hidden =
+        Err("not found, or not visible to this credential: HTTP 404: 404 Project Not Found");
+    let is_denied = Err("permission denied: HTTP 403: 403 Forbidden");
+    let is_odd = Err("gitlab's answer is no commit");
+    // what gitlab answers for `main` and `release/2`, what is protected, what
+    // the record says of `release/2`, and what the step does.
+    for (main, other, protected, contains, answer) in [
+        (&held, &older, "main", Ok(false), "kept"),
+        (&held, &unrelated, "main", Ok(false), "kept"),
+        (&older, &held, "release/*", Ok(true), "kept"),
+        (&held, &older, "release/*", Ok(false), "broken"),
+        (&held, &held, "master", Ok(true), "broken"),
+        (&older, &unrelated, "main", Ok(false), "cannot tell"),
+        (&held, &gone, "main", is_gone, "kept"),
+        (&held, &gone, "master", is_gone, "cannot tell"),
+        (&held, &hidden, "master", is_hidden, "cannot tell"),
+        (&held, &denied, "master", is_denied, "cannot tell"),
+        (&held, &odd, "master", is_odd, "cannot tell"),
+    ] {
+        let mut responses = releasing(&[&release("v1", &commit(RELEASED), "")]);
+        responses.insert(merge_base("main"), main.clone());
+        responses.insert(merge_base("release%2F2"), other.clone());
+        let rules = format!("{API}/projects/7/protected_branches?per_page=100");
+        responses.insert(rules, page(&[&format!(r#"{{"name":"{protected}"}}"#)]));
+        let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
+        let (field, said) = match contains {
+            Ok(contains) => ("contains", json!(contains)),
+            Err(reason) => ("gap", json!(reason)),
+        };
+        let expected = json!({ "tag": "v1", "commit": RELEASED, "branches": [
+            { "branch": "gitlab.com/branch/7/main", "name": "main", "contains": main == &held },
+            { "branch": "gitlab.com/branch/7/release/2", "name": "release/2", field: said },
+        ]});
+        assert_eq!(made_from.reading.value(), Some(&expected));
+        assert_eq!(made_from.note.is_some(), contains.is_err());
+        // the list of releases, and an answer for each branch.
+        assert_eq!(made_from.transcripts.len(), 3);
+        assert_eq!(outcome.label(), answer, "{other:?} {protected}");
+    }
+}
+
+#[test]
+fn a_branch_with_a_comma_in_its_name_is_not_compared() {
+    let mut responses = updated(&[(3, "x,main", MERGED, [HEAD, "", SQUASH])], &[]);
+    let listing = format!("{API}/projects/7/releases?per_page=100");
+    responses.insert(listing, page(&[&release("v1", &commit(RELEASED), "")]));
+    let rules = format!("{API}/projects/7/protected_branches?per_page=100");
+    responses.insert(rules, page(&[r#"{"name":"x,main"}"#]));
+    // asked about `x,main`, gitlab answers for `x` and `main`.
+    for branch in ["main", "x%2Cmain"] {
+        responses.insert(merge_base(branch), (200, commit(RELEASED)));
+    }
+    let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
+    let expected = json!([
+        { "branch": "gitlab.com/branch/7/main", "name": "main", "contains": true },
+        { "branch": "gitlab.com/branch/7/x,main", "name": "x,main", "gap": "it was not compared" },
+    ]);
+    assert_eq!(made_from.reading.value().unwrap()["branches"], expected);
+    assert_eq!(outcome.label(), "cannot tell");
+}
+
+#[test]
+fn only_the_commits_gitlab_lists_for_the_releases_of_the_period_are_compared() {
+    let (this, other) = (commit(RELEASED), commit(EARLIER));
+    let mut responses = releasing(&[
+        &release("v1", &this, ""),
+        &release("v2", &this, ""),
+        &release("unlisted", "null", ""),
+        &release("odd", r#"{"id":"../../7"}"#, ""),
+        &release("late", &other, "").replace("2026-03-20", "2026-03-28"),
+        &release("upcoming", &other, "").replace("false", "true"),
+    ]);
+    for branch in ["main", "release%2F2"] {
+        responses.insert(merge_base(branch), (200, commit(RELEASED)));
+    }
+    let outcomes = of_releases(&collect(&responses).0, FROM_PROTECTED);
+    assert!(outcomes.keys().eq(["odd", "unlisted", "v1", "v2"]));
+    let unsaid = "its commit could not be read (gitlab does not say which commit it was made from)";
+    assert_eq!(outcomes["odd"], Outcome::CannotTell(unsaid.into()));
+    assert_eq!(outcomes["unlisted"], outcomes["odd"]);
+    let unprotected = format!("no branch read that holds commit {RELEASED} is protected");
+    assert_eq!(outcomes["v2"], Outcome::Broken(unprotected));
+
+    // the two releases of one commit need one answer for each branch.
+    let earlier = without(&responses, MERGE_BASE, 2, FROM_PROTECTED);
+    assert!(matches!(earlier, Outcome::CannotTell(why) if why.contains("it was not compared")));
+    let rules = format!("{API}/projects/7/protected_branches?per_page=100");
+    responses.insert(rules, forbidden());
+    let unread = asked(&responses, aspect::COMMIT, FROM_PROTECTED).1;
+    let reason = "main (its branch protection could not be read (permission denied";
+    assert!(matches!(unread, Outcome::CannotTell(why) if why.contains(reason)));
+}
+
+/// the package the links of a release are to, and the lists it is found in.
+const TOOL: &str = "https://gitlab.com/api/v4/projects/7/packages/generic/tool/1.0";
+const TOOLS: &str = "https://gitlab.com/api/v4/projects/7/packages?package_type=generic&package_name=tool&package_version=1.0&per_page=100";
+const FILES: &str = "https://gitlab.com/api/v4/projects/7/packages/70/package_files?per_page=100";
+
+fn package(id: u64, name: &str, version: &str) -> String {
+    format!(r#"{{"id":{id},"name":"{name}","version":"{version}","package_type":"generic"}}"#)
+}
+
+/// a file of a package, uploaded by one pipeline that has this status.
+fn uploaded(id: u64, name: &str, status: &str) -> String {
+    format!(
+        r#"{{"id":{id},"package_id":70,"file_name":"{name}","file_sha256":"{id}af5","pipelines":[{{"id":31{id},"project_id":7,"sha":"{RELEASED}","ref":"main","status":"{status}","source":"push","web_url":"https://gitlab.com/example/platform/service/-/pipelines/31{id}"}}]}}"#
+    )
+}
+
+/// the project with a release that links to `urls` under the names `a` and
+/// `b`, and the package `tool` with these files.
+fn packaged(urls: &[&str], files: &[&str]) -> Responses {
+    let links = ["a", "b"].into_iter().zip(urls);
+    let links = links.map(|(name, url)| format!(r#"{{"name":"{name}","url":"{url}"}}"#));
+    let links = links.collect::<Vec<_>>().join(",");
+    let mut responses = releasing(&[&release("v1", "null", &links)]);
+    responses.insert(TOOLS.into(), page(&[&package(70, "tool", "1.0")]));
+    responses.insert(FILES.into(), page(files));
+    responses
+}
+
+/// what the record says built the files of the release, and what the step does.
+fn built(responses: &Responses) -> (Value, Outcome) {
+    let (build, outcome) = asked(responses, aspect::BUILD, BUILT);
+    let value = build.reading.value().unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 1);
+    let gap = value.to_string().contains(r#""gap":"#);
+    assert_eq!(build.note.is_some(), gap);
+    (value["files"].clone(), outcome)
+}
+
+#[test]
+fn a_file_was_built_by_the_pipeline_that_uploaded_it() {
+    for (status, recorded, conclusion, answer) in [
+        ("success", "completed", Some("success"), "kept"),
+        ("failed", "completed", Some("failed"), "broken"),
+        ("canceled", "completed", Some("canceled"), "broken"),
+        ("skipped", "completed", Some("skipped"), "broken"),
+        ("running", "running", None, "cannot tell"),
+        ("canceling", "canceling", None, "cannot tell"),
+        ("manual", "manual", None, "cannot tell"),
+    ] {
+        let urls = [&*format!("{TOOL}/a.gz"), &format!("{TOOL}/b.gz")];
+        let files = [
+            &*uploaded(1, "a.gz", "success"),
+            &uploaded(2, "b.gz", status),
+        ];
+        let (files, outcome) = built(&packaged(&urls, &files));
+        let file = |name: &str, id: u64, status: &str, conclusion: Option<&str>| {
+            json!({ "name": name, "digest": format!("sha256:{id}af5"), "runs": [{
+                "repository": "example/platform/service",
+                "id": 310 + id,
+                "event": "push",
+                "head_sha": RELEASED,
+                "status": status,
+                "conclusion": conclusion,
+            }]})
+        };
+        let first = file("a", 1, "completed", Some("success"));
+        let second = file("b", 2, recorded, conclusion);
+        assert_eq!(files, json!([first, second]));
+        assert_eq!(outcome.label(), answer, "{status}");
+    }
+}
+
+#[test]
+fn a_link_is_followed_only_to_a_file_in_a_package_of_the_project() {
+    let projects = "https://gitlab.com/api/v4/projects";
+    let tool = "packages/generic/tool";
+    for url in [
+        format!("{TOOL}/a.gz"),
+        format!("{projects}/example%2Fplatform%2Fservice/{tool}/1%2E0/a%2egz"),
+        format!("{projects}/Example%2FPlatform%2FService/{tool}/1.0/a.gz"),
+    ] {
+        let (_, outcome) = built(&packaged(&[&url], &[&uploaded(1, "a.gz", "success")]));
+        assert_eq!(outcome, Outcome::Kept, "{url}");
+    }
+    // gitlab lists a file in a directory by its encoded path.
+    let url = format!("{projects}/7/packages/generic/my%20tool/1+%25/docs/a+1.gz");
+    let file = uploaded(1, "docs%2Fa%2B1.gz", "success");
+    let mut responses = packaged(&[&url], &[&file]);
+    responses.remove(TOOLS);
+    let asked = TOOLS.replace("tool", "my%20tool").replace("1.0", "1%2B%25");
+    responses.insert(asked, page(&[&package(70, "my tool", "1+%")]));
+    assert_eq!(built(&responses).1, Outcome::Kept);
+
+    for url in [
+        format!("{projects}/8/{tool}/1.0/a.gz"),
+        format!("{projects}/example%2Fother/{tool}/1.0/a.gz"),
+        format!("{projects}/7/packages/maven/tool/1.0/a.gz"),
+        format!("{projects}/7/{tool}/a.gz"),
+        format!("{TOOL}/"),
+        format!("{TOOL}/%2E%2E/a.gz"),
+        format!("{projects}/7/{tool}//a.gz"),
+        format!("{projects}/7/{tool}/%2E%2E/a.gz"),
+        format!("{TOOL}/x%2Fa.gz"),
+        format!("{TOOL}/a.gz%0A"),
+        format!("{TOOL}/a.gz%2"),
+        format!("{TOOL}/a.gz?x=1"),
+        format!("{TOOL}/a.gz#x"),
+        TOOL.replace("gitlab.com", "gitlab.com.example.test") + "/a.gz",
+        TOOL.replace("https", "http") + "/a.gz",
+        "https://gitlab.com/example/platform/service/-/jobs/1/artifacts/download".into(),
+        "https://gitlab.com/example/platform/service/-/package_files/1/download".into(),
+    ] {
+        // a request that has no answer here fails the test.
+        let mut responses = packaged(&[&url], &[]);
+        responses.retain(|asked, _| asked != TOOLS && asked != FILES);
+        let (files, outcome) = built(&responses);
+        let gap = "its link is not one divinate can follow to a generic package of the project";
+        let expected = json!([{ "name": "a", "digest": null, "gap": gap }]);
+        assert_eq!(files, expected, "{url}");
+        assert_eq!(outcome.label(), "cannot tell");
+    }
+}
+
+#[test]
+fn the_pipeline_of_a_file_is_known_only_from_whole_lists() {
+    let one = uploaded(1, "a.gz", "success");
+    let two = uploaded(2, "a.gz", "failed");
+    let signature = uploaded(3, "a.gz.sig", "success");
+    let bare = one.split(r#","pipelines""#).next().unwrap().to_owned() + "}";
+    let none = bare.replace('}', r#","pipelines":[]}"#);
+    let unsaid = one.replace(r#""status":"success","#, "");
+    let both = |first: &str, second: &str| {
+        let (_, pipeline) = second.split_once(r#""pipelines":["#).unwrap();
+        first.replace("]}", &format!(",{pipeline}"))
+    };
+    let (mixed, reversed) = (both(&one, &two), both(&two, &one));
+    let (tool, again) = (package(70, "tool", "1.0"), package(71, "tool", "1.0"));
+    let (tools, older) = (package(69, "tools", "1.0"), package(68, "tool", "1.0.1"));
+    let (more_tools, more_files) = (&*format!("{TOOLS}&page=2"), &*format!("{FILES}&page=2"));
+    let no_pipeline = Err("gitlab lists no pipeline for it");
+    let no_file = Err("gitlab lists no such file in its package");
+    let no_package = Err("gitlab lists no such package");
+    let several = Err("gitlab lists several such packages");
+    let no_status = Err("gitlab does not say how the pipeline ended");
+    let unread = "could not be read: permission denied: HTTP 403: 403 Forbidden";
+    let files_unread = format!("the files of its package {unread}");
+    let package_unread = format!("its package {unread}");
+    for (changed, said) in [
+        // the link serves the newer of two uploads, wherever it is listed.
+        (vec![(FILES, page(&[&two, &one]))], Ok("failed")),
+        (vec![(FILES, page(&[&one, &two]))], Ok("failed")),
+        (vec![(FILES, page(&[&one, &signature]))], Ok("success")),
+        (vec![(FILES, page(&[&signature]))], no_file),
+        (vec![(FILES, page(&[&bare]))], no_pipeline),
+        (vec![(FILES, page(&[&none]))], no_pipeline),
+        (vec![(FILES, page(&[&unsaid]))], no_status),
+        (vec![(FILES, page(&[&mixed]))], Ok("success failed")),
+        (vec![(FILES, page(&[&reversed]))], Ok("failed success")),
+        (vec![(more_files, page(&[&two]))], Ok("failed")),
+        (vec![(more_files, forbidden())], Err(&*files_unread)),
+        (vec![(TOOLS, page(&[&tools, &older, &tool]))], Ok("success")),
+        (vec![(TOOLS, page(&[&tools, &older]))], no_package),
+        (vec![(TOOLS, page(&[&tool, &again]))], several),
+        (
+            vec![(TOOLS, page(&[&tools])), (more_tools, page(&[&tool]))],
+            Ok("success"),
+        ),
+        (vec![(more_tools, forbidden())], Err(&*package_unread)),
+    ] {
+        let mut responses = packaged(&[&format!("{TOOL}/a.gz")], &[&one]);
+        for (url, answer) in changed {
+            responses.insert(url.to_owned(), answer);
+        }
+        let (files, outcome) = built(&responses);
+        let run = &files[0]["runs"][0];
+        let gap = files[0]["gap"].as_str().or(run["gap"].as_str());
+        let runs = files[0]["runs"].as_array().into_iter().flatten();
+        let ended = runs.filter_map(|run| run["conclusion"].as_str());
+        let ended = ended.collect::<Vec<_>>().join(" ");
+        let found = gap.map_or_else(|| Ok(&*ended), Err);
+        assert_eq!(found, said);
+        let answer = match said {
+            Ok("success") => "kept",
+            Ok(_) => "broken",
+            Err(_) => "cannot tell",
+        };
+        assert_eq!(outcome.label(), answer, "{said:?}");
+    }
+}
+
+#[test]
+fn a_package_is_read_once_for_every_file_in_it() {
+    let link = |name: &str| format!(r#"{{"name":"{name}","url":"{TOOL}/{name}"}}"#);
+    let one = uploaded(1, "a.gz", "success");
+    let two = uploaded(2, "b.gz", "success");
+    let mut responses = packaged(&[], &[&one, &two]);
+    let elsewhere = link("c.gz").replace("tool", "other");
+    let releases = [
+        &*release("v1", "null", &format!("{},{}", link("a.gz"), link("b.gz"))),
+        &release("v2", "null", &link("b.gz")),
+        &release("v0", "null", &elsewhere).replace("2026-03-20", "2025-12-20"),
+    ];
+    responses.extend(releasing(&releases));
+    let (build, outcome) = asked(&responses, aspect::BUILD, BUILT);
+    assert_eq!(outcome, Outcome::Kept);
+    // the list of releases, the package, and its files.
+    assert_eq!(build.transcripts.len(), 3);
+    let unread = [
+        "its package was not read",
+        "the files of its package were not read",
+    ];
+    for (resource, reason) in [PACKAGES, PACKAGE_FILES].into_iter().zip(unread) {
+        let earlier = without(&responses, resource, 1, BUILT);
+        assert!(matches!(earlier, Outcome::CannotTell(why) if why.contains(reason)));
+    }
 }
 
 #[test]

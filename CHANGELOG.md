@@ -62,6 +62,10 @@ no verdicts.
 - on github, read the commit each release was made from and which of the
   branches read hold it, and let a step ask for it with `commit: on a
   protected branch`
+- on gitlab, read the commit each release was made from and which of the
+  branches read hold it, for `commit: on a protected branch`. for `build:
+  succeeded`, read the pipeline that uploaded each file a release links to in a
+  generic package of the project
 - on github, read the workflow run that built each file attached to a
   release, as its provenance attestation names it, and let a step ask whether
   those runs succeeded with `build: succeeded`

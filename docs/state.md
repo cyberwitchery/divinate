@@ -233,9 +233,10 @@ there for slsa provenance v1; any other attestation has only its
 `predicate_type` and `subjects`. the signatures of the attestations are not
 checked: the record says what they claim, not that the claim is genuine.
 
-a github release has another statement with the aspect `commit`. it holds
-the commit the release’s tag points to, through any annotated tags, and for
-each branch the collection read whether its history holds that commit:
+a release has another statement with the aspect `commit`. it holds the commit
+the release’s tag points to, through any annotated tags, or on gitlab the one
+listed for the release, and for each branch the collection read whether its
+history holds that commit:
 
 ```json
 {
@@ -251,13 +252,13 @@ each branch the collection read whether its history holds that commit:
 `gap` with the reason instead, and the statement a note that names it. when
 the commit itself couldn’t be read (the tag is gone, the answer was a 403 or a
 5xx, the tag points to something other than a commit, or through more than
-four annotated tags), the whole statement is a gap with the reason. to see
-whether a branch is protected, look at the statements about the `uid` in
-`branch`.
+four annotated tags, or gitlab listed none), the whole statement is a gap with
+the reason. to see whether a branch is protected, look at the statements about
+the `uid` in `branch`.
 
-the last statement of a github release has the aspect `build`. it holds, for
-each attached file, the runs its provenance attestations name and how each
-ended, as github answered when the run was read:
+the last statement of a release has the aspect `build`. it holds, for each
+attached file, the runs that built it and how each ended when it was read. on
+github, those are the runs its provenance attestations name:
 
 ```json
 {
@@ -297,6 +298,14 @@ run, or one that is not a github actions run, gives an entry with only a
 different runs give two entries. the statement has a note naming every file
 with a gap. `head_sha` is the commit the run built, which a rule can compare
 with the `commit` statement’s.
+
+on gitlab, a run is the pipeline that uploaded the file to a package. it has no
+`attempt` and no `workflow`, `event` is what started it, and there is no
+`signatures_checked`. a pipeline that ended has the `status` `completed`, and
+gitlab’s word for how it ended as its `conclusion`: `success`, `failed`,
+`canceled`, or `skipped`. any other word, such as `running` or `manual`, is the
+`status`, and the `conclusion` is `null`. `digest` is the checksum gitlab lists
+for the file, if any.
 
 #### deployments
 

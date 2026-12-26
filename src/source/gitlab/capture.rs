@@ -6,11 +6,12 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::parse_time;
+use crate::source::build::find;
 use crate::source::reading::{self, failure, linked_page, percent_encode, Api, Reader};
 use crate::source::{Clock, Fetch, Period, Roots};
 use crate::transcript::{Termination, Transcript};
 
-const ORIGIN: &str = "https://gitlab.com";
+pub(super) const ORIGIN: &str = "https://gitlab.com";
 static API: Api = Api {
     origin: ORIGIN,
     classify,
@@ -54,6 +55,12 @@ pub const COMMIT_MERGE_REQUESTS: &str = "gitlab/commit-merge-requests/v1";
 pub const DIFFS: &str = "gitlab/merge-request-diffs/v1";
 /// every release of one project.
 pub const RELEASES: &str = "gitlab/releases/v1";
+/// the newest commit one branch and the commit of a release have in common.
+pub const MERGE_BASE: &str = "gitlab/merge-base/v1";
+/// the generic packages of one project that a name and a version find.
+pub const PACKAGES: &str = "gitlab/generic-packages/v1";
+/// the files of one package, each with the pipelines that uploaded it.
+pub const PACKAGE_FILES: &str = "gitlab/package-files/v1";
 /// the pushes to one project between two days.
 pub const PUSHES: &str = "gitlab/push-events/v1";
 
@@ -258,6 +265,60 @@ fn project(
             &[("sha", &sha)],
             format!("{base}/repository/commits/{sha}/merge_requests?state=merged&per_page=100"),
         )?);
+    }
+    releases(reader, &subject, &base, id, transcripts)
+}
+
+/// read which branches hold the commit of each release of the period, and the
+/// packages its links are to.
+fn releases(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    id: u64,
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    let Some(listing) = find(transcripts, RELEASES) else {
+        return Ok(());
+    };
+    let commits = super::releases::commits(listing);
+    let packages = super::releases::packages(listing, id);
+    let mut branches = super::work::branches(transcripts);
+    // gitlab would split the name and answer for its parts.
+    branches.retain(|branch| !branch.contains(','));
+    for commit in &commits {
+        for branch in &branches {
+            // a bare name can also be a tag's.
+            let head = percent_encode(&format!("refs/heads/{branch}"));
+            transcripts.push(reader.read(
+                MERGE_BASE,
+                subject,
+                &[("branch", branch), ("commit", commit)],
+                format!("{base}/repository/merge_base?refs%5B%5D={commit}&refs%5B%5D={head}"),
+            )?);
+        }
+    }
+    for [package, version] in &packages {
+        let listing = reader.read(
+            PACKAGES,
+            subject,
+            &[("package", package), ("version", version)],
+            format!(
+                "{base}/packages?package_type=generic&package_name={}&package_version={}&per_page=100",
+                percent_encode(package),
+                percent_encode(version)
+            ),
+        )?;
+        let found = super::releases::package(&listing);
+        transcripts.push(listing);
+        if let Ok(id) = found {
+            transcripts.push(reader.read(
+                PACKAGE_FILES,
+                subject,
+                &[("package", &id)],
+                format!("{base}/packages/{id}/package_files?per_page=100"),
+            )?);
+        }
     }
     Ok(())
 }
