@@ -302,16 +302,28 @@ fn paths(pull: &Value, files: Option<&Transcript>) -> std::result::Result<Vec<St
         return Err("azure devops did not say that these are all of its files".into());
     }
     let mut paths = BTreeSet::new();
+    let (mut folders, mut parents) = (BTreeSet::new(), BTreeSet::new());
     for page in &pages {
+        // the top folder is never listed. it can only have changed when these differ.
+        if !page["commonCommit"].is_string() || page["commonCommit"] != page["targetCommit"] {
+            folders.insert("");
+        }
         let changes = page["changes"].as_array();
         for change in changes.ok_or("azure devops did not list its files")? {
             let item = &change["item"];
-            if item["isFolder"] != true {
-                let path = item["path"].as_str();
-                let path = path.ok_or("azure devops did not name one of its files")?;
+            let path = item["path"].as_str();
+            let path = path.ok_or("azure devops did not name one of its files")?;
+            parents.extend(path.rsplit_once('/').map(|(parent, _)| parent));
+            if item["isFolder"] == true {
+                folders.insert(path);
+            } else {
                 paths.insert(path.trim_start_matches('/').to_owned());
             }
         }
+    }
+    // a file is left out when only its mode changed, but its folder is listed.
+    if !folders.is_subset(&parents) {
+        return Err("azure devops did not say what changed in one of its folders".into());
     }
     Ok(paths.into_iter().collect())
 }

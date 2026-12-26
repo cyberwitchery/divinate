@@ -359,7 +359,12 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   one per pull request. the answer has their names and no contents. a renamed
   file counts under both of its names. an open pull request has the files it
   changed when you collected. when azure devops doesn’t name both commits, or
-  the list isn’t complete, a rule with `paths` answers `cannot tell`.
+  the list isn’t complete, a rule with `paths` answers `cannot tell`. azure
+  devops doesn’t list a file when only its mode changed, such as a script that
+  was made executable. a pull request with nothing but such changes is `cannot
+  tell`, too, and so is one whose commits together change nothing. when
+  something else changed in the same folder or below it, divinate doesn’t notice
+  that the file is missing.
 - **people and bots.** azure devops doesn’t say whether an account is a
   person’s, so a step with `by: another person` is never `kept` there. it’s
   `cannot tell` when someone other than the author approved, and otherwise the

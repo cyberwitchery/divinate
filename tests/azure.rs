@@ -1260,17 +1260,21 @@ fn comparison(newest: &str, skip: usize) -> String {
     format!("{BASE}/git/repositories/{REPOSITORY_ID}/diffs/commits?baseVersionType=commit&baseVersion={ONTO}&targetVersionType=commit&targetVersion={newest}&diffCommonCommit=true&%24top=1000&%24skip={skip}&api-version=7.1")
 }
 
-/// `project` with a commit of pull request 12 set in both lists.
-fn at_commit(name: &str, id: &Value) -> Responses {
+/// `project` with one value of pull request 12 set in the lists it belongs in.
+fn at_commit(name: &str, value: &Value) -> Responses {
     let mut responses = project(3);
     let opened = COMPLETED.replace("=completed&", "=all&");
     for listing in [COMPLETED, &opened.replace("=closed&", "=created&")] {
         edit(&mut responses, listing, |listing| {
             let pull = &mut listing["value"][0];
             pull["lastMergeSourceCommit"] = json!({ "commitId": NEWEST });
-            pull[name] = json!({ "commitId": id });
+            *pull.pointer_mut(name).unwrap() = value.clone();
         });
     }
+    edit(&mut responses, COMPLETED, |listing| {
+        let pulls = listing["value"].as_array_mut().unwrap();
+        pulls.retain(|pull| pull["status"] == "completed");
+    });
     responses
 }
 
@@ -1284,7 +1288,8 @@ fn page(changes: &[(&str, &str, &str)], last: bool) -> (u16, String) {
         }
         entry
     };
-    let mut page = json!({ "changes": changes.iter().map(entry).collect::<Vec<_>>() });
+    let changes = changes.iter().map(entry).collect::<Vec<_>>();
+    let mut page = json!({"commonCommit": ONTO, "targetCommit": NEWEST, "changes": changes});
     if last {
         page["allChangesIncluded"] = true.into();
     }
@@ -1337,21 +1342,51 @@ fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
         "external/mavlink",
         "src/a b/c.rs",
     ]);
-    let unlisted = || (200, r#"{"allChangesIncluded":true}"#.to_owned());
-    let unnamed = page(&[edited("/a")], true).1.replace("path", "name");
+    let unchanged = page(&[], true).1.replace(ONTO, NEWEST);
+    let unlisted = || (200, unchanged.replace("changes", "files"));
+    let unnamed = page(&[edited("/a"), edited("/b")], true).1;
+    let unnamed = unnamed.replacen("path", "name", 1);
     let some = || page(&[edited("/b"), edited("/c")], false);
     for (case, pages, expected) in [
         ("every kind of entry", vec![page(&kinds, true)], named),
-        ("no files", vec![page(&[], true)], json!([])),
+        (
+            "no commit of its own",
+            vec![(200, unchanged.clone())],
+            json!([]),
+        ),
+        (
+            "an empty list that names no commits",
+            vec![(200, unchanged.replace("Commit", ""))],
+            Value::Null,
+        ),
+        ("only a file's mode", vec![page(&[], true)], Value::Null),
+        (
+            "only a file's mode in a folder",
+            vec![page(&[edited("/a"), ("edit", "tree", "/bin")], true)],
+            Value::Null,
+        ),
+        (
+            "a renamed folder with nothing in it",
+            vec![page(&[edited("/a"), ("rename", "tree", "/bin")], true)],
+            Value::Null,
+        ),
         (
             "two pages",
             vec![some(), page(&[edited("/a")], true)],
             json!(["a", "b", "c"]),
         ),
+        (
+            "a folder on one page and its file on the next",
+            vec![
+                page(&[edited("/a"), ("edit", "tree", "/src")], false),
+                page(&[edited("/src/b")], true),
+            ],
+            json!(["a", "src/b"]),
+        ),
         ("refused", vec![refused()], Value::Null),
         (
             "a list with the status of a sign-in page",
-            vec![(203, page(&[], true).1)],
+            vec![(203, unchanged.clone())],
             Value::Null,
         ),
         (
@@ -1372,7 +1407,7 @@ fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
         ),
         ("a file without a path", vec![(200, unnamed)], Value::Null),
     ] {
-        let mut responses = at_commit("lastMergeSourceCommit", &NEWEST.into());
+        let mut responses = at_commit("/lastMergeSourceCommit/commitId", &NEWEST.into());
         let requests = pages.len();
         for (skip, page) in [0, 2].into_iter().zip(pages) {
             responses.insert(comparison(NEWEST, skip), page);
@@ -1384,16 +1419,18 @@ fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
 
 #[test]
 fn files_are_only_asked_for_between_two_commits_and_when_they_are_wanted() {
-    let (newest, onto) = ("lastMergeSourceCommit", "lastMergeTargetCommit");
-    for (case, name, id, wanted, expected) in [
+    let newest = "/lastMergeSourceCommit/commitId";
+    let onto = "/lastMergeTargetCommit/commitId";
+    for (case, name, value, wanted, expected) in [
         ("both", newest, NEWEST.into(), true, (json!(["a"]), 1)),
+        ("open", "/status", "active".into(), true, (json!(["a"]), 1)),
         ("--no-files", newest, NEWEST.into(), false, (Value::Null, 0)),
         ("no newest", newest, Value::Null, true, (Value::Null, 0)),
         ("no target", onto, Value::Null, true, (Value::Null, 0)),
         ("a branch", newest, "main".into(), true, (Value::Null, 0)),
         ("a url", onto, "../x?y=".into(), true, (Value::Null, 0)),
     ] {
-        let mut responses = at_commit(name, &id);
+        let mut responses = at_commit(name, &value);
         let answer = page(&[("add", "blob", "/a")], true);
         responses.insert(comparison(NEWEST, 0), answer);
         let read = common::collect_with("azure:example/platform", START, NOW, wanted, |url| {
@@ -1405,13 +1442,15 @@ fn files_are_only_asked_for_between_two_commits_and_when_they_are_wanted() {
 
 #[test]
 fn a_definition_with_paths_picks_the_pull_requests_that_change_them() {
-    let mut responses = at_commit("lastMergeSourceCommit", &NEWEST.into());
-    let touching = page(&[("edit", "blob", "/src/auth/login.rs")], true);
-    responses.insert(comparison(NEWEST, 0), touching);
-    let others = [
-        (13, page(&[("edit", "blob", "/docs/src/auth/a.md")], true)),
-        (14, refused()),
-    ];
+    let mut responses = at_commit("/lastMergeSourceCommit/commitId", &NEWEST.into());
+    let editing = |path: &str| {
+        let folders = path.match_indices('/').skip(1);
+        let folders = folders.map(|(end, _)| ("edit", "tree", &path[..end]));
+        let changes = folders.chain([("edit", "blob", path)]);
+        page(&changes.collect::<Vec<_>>(), true)
+    };
+    responses.insert(comparison(NEWEST, 0), editing("/src/auth/login.rs"));
+    let others = [(13, editing("/docs/src/auth/a.md")), (14, refused())];
     for (number, answer) in others {
         let newest = number.to_string().repeat(20);
         into_release(&mut responses, number, refused());
