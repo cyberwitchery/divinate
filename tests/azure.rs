@@ -1347,6 +1347,7 @@ fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
     let unnamed = page(&[edited("/a"), edited("/b")], true).1;
     let unnamed = unnamed.replacen("path", "name", 1);
     let some = || page(&[edited("/b"), edited("/c")], false);
+    let bare = |kind| vec![page(&[edited("/a"), (kind, "tree", "/bin")], true)];
     for (case, pages, expected) in [
         ("every kind of entry", vec![page(&kinds, true)], named),
         (
@@ -1360,14 +1361,10 @@ fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
             Value::Null,
         ),
         ("only a file's mode", vec![page(&[], true)], Value::Null),
-        (
-            "only a file's mode in a folder",
-            vec![page(&[edited("/a"), ("edit", "tree", "/bin")], true)],
-            Value::Null,
-        ),
+        ("only a file's mode in a folder", bare("edit"), Value::Null),
         (
             "a renamed folder with nothing in it",
-            vec![page(&[edited("/a"), ("rename", "tree", "/bin")], true)],
+            bare("rename"),
             Value::Null,
         ),
         (
