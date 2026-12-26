@@ -50,7 +50,7 @@ each of those items.
 | `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high`. for a deployment, it is its environment, such as `production`. a release has none |
 | `when` | `opened` picks the items opened in the period, which is the default. for a release that’s when it was published, and for a deployment when it was created. `merged` picks the pull requests merged in it. `open` and `dismissed` pick [findings](#findings) |
 | `into` | only pull requests into this branch. give a branch name, or `default branch` for the default branch of each repository |
-| `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**`. azure devops’ files aren’t read, so there every pull request is `cannot tell` |
+| `paths` | only pull requests that touch a file matching one of these patterns, such as `src/auth/**` |
 
 with more than one of `label`, `into`, and `paths`, an item has to match all of
 them. the output then has one number for what is left after all of them, such

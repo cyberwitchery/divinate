@@ -4,8 +4,9 @@
 //!
 //! the thread shapes for a status change and a comment are what dev.azure.com
 //! returned for a public project on 2026-11-24. the vote thread follows the
-//! earlier azure devops collector. the work item bodies are written from the
-//! api's description and were not read from a live server.
+//! earlier azure devops collector. the comparisons of two commits are cut down
+//! from what it returned for public projects on 2026-12-26. the work item bodies
+//! are written from the api's description and were not read from a live server.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -1244,6 +1245,198 @@ fn a_policy_on_two_branches_has_its_revisions_read_once() {
                 },
             },
         ]})
+    );
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+const FILES: &str = "azure/pull-request-files/v1";
+const ONTO: &str = "2adc745e20d7a07fb7f177853d3e78a95b007aef";
+const NEWEST: &str = "044a2801dcc30386ca82435603e8d814d66b2e2a";
+
+/// the comparison of a pull request's newest commit with the one it goes onto.
+fn comparison(newest: &str, skip: usize) -> String {
+    format!("{BASE}/git/repositories/{REPOSITORY_ID}/diffs/commits?baseVersionType=commit&baseVersion={ONTO}&targetVersionType=commit&targetVersion={newest}&diffCommonCommit=true&%24top=1000&%24skip={skip}&api-version=7.1")
+}
+
+/// `project` with a commit of pull request 12 set in both lists.
+fn at_commit(name: &str, id: &Value) -> Responses {
+    let mut responses = project(3);
+    let opened = COMPLETED.replace("=completed&", "=all&");
+    for listing in [COMPLETED, &opened.replace("=closed&", "=created&")] {
+        edit(&mut responses, listing, |listing| {
+            let pull = &mut listing["value"][0];
+            pull["lastMergeSourceCommit"] = json!({ "commitId": NEWEST });
+            pull[name] = json!({ "commitId": id });
+        });
+    }
+    responses
+}
+
+/// one page of a comparison: how each path changed, and what it is.
+fn page(changes: &[(&str, &str, &str)], last: bool) -> (u16, String) {
+    let entry = |(change, kind, path): &(&str, &str, &str)| {
+        let mut entry =
+            json!({"item": {"gitObjectType": kind, "path": path}, "changeType": change});
+        if *kind == "tree" {
+            entry["item"]["isFolder"] = true.into();
+        }
+        entry
+    };
+    let mut page = json!({ "changes": changes.iter().map(entry).collect::<Vec<_>>() });
+    if last {
+        page["allChangesIncluded"] = true.into();
+    }
+    (200, page.to_string())
+}
+
+/// the paths recorded for a pull request, and how many requests they took.
+fn files(number: u64, (collection, transcripts): &(Collection, Vec<Transcript>)) -> (Value, usize) {
+    let name = format!("azure:example/platform/service!{number}");
+    let about = collection.statement_about(&name, aspect::CHANGE).unwrap();
+    let read = transcripts
+        .iter()
+        .find(|read| read.contents.resource == FILES && read.contents.subject == name);
+    assert!(read.is_none_or(|read| about.transcripts.contains(&read.id)));
+    let paths = about.reading.value().unwrap().get("paths").unwrap();
+    (
+        paths.clone(),
+        read.map_or(0, |read| read.contents.exchanges.len()),
+    )
+}
+
+#[test]
+fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
+    let edited = |path| ("edit", "blob", path);
+    let kinds = [
+        ("delete", "tree", "/.idea"),
+        ("delete", "blob", "/.idea/workspace.xml"),
+        ("edit", "commit", "/ConnectionManagement"),
+        ("rename", "tree", "/Insights/Contract"),
+        ("rename", "blob", "/Insights/Contract/ILog.cs"),
+        ("edit, rename", "tree", "/Insights/Log"),
+        ("edit, rename", "blob", "/Insights/Log/Log.cs"),
+        ("delete, sourceRename", "tree", "/Contract"),
+        ("delete, sourceRename", "blob", "/Contract/ILog.cs"),
+        ("delete, sourceRename", "blob", "/Log.cs"),
+        edited("/README.md"),
+        ("delete", "commit", "/external/mavlink"),
+        ("edit", "tree", "/src"),
+        ("add", "tree", "/src/a b"),
+        ("add", "blob", "/src/a b/c.rs"),
+    ];
+    let named = json!([
+        ".idea/workspace.xml",
+        "ConnectionManagement",
+        "Contract/ILog.cs",
+        "Insights/Contract/ILog.cs",
+        "Insights/Log/Log.cs",
+        "Log.cs",
+        "README.md",
+        "external/mavlink",
+        "src/a b/c.rs",
+    ]);
+    let unlisted = || (200, r#"{"allChangesIncluded":true}"#.to_owned());
+    let unnamed = page(&[edited("/a")], true).1.replace("path", "name");
+    let some = || page(&[edited("/b"), edited("/c")], false);
+    for (case, pages, expected) in [
+        ("every kind of entry", vec![page(&kinds, true)], named),
+        ("no files", vec![page(&[], true)], json!([])),
+        (
+            "two pages",
+            vec![some(), page(&[edited("/a")], true)],
+            json!(["a", "b", "c"]),
+        ),
+        ("refused", vec![refused()], Value::Null),
+        (
+            "a list with the status of a sign-in page",
+            vec![(203, page(&[], true).1)],
+            Value::Null,
+        ),
+        (
+            "the second page refused",
+            vec![some(), refused()],
+            Value::Null,
+        ),
+        (
+            "no page that says it is the last",
+            vec![some(), page(&[], false)],
+            Value::Null,
+        ),
+        ("no list", vec![unlisted()], Value::Null),
+        (
+            "no list on the last page",
+            vec![some(), unlisted()],
+            Value::Null,
+        ),
+        ("a file without a path", vec![(200, unnamed)], Value::Null),
+    ] {
+        let mut responses = at_commit("lastMergeSourceCommit", &NEWEST.into());
+        let requests = pages.len();
+        for (skip, page) in [0, 2].into_iter().zip(pages) {
+            responses.insert(comparison(NEWEST, skip), page);
+        }
+        let read = files(12, &collect(&responses));
+        assert_eq!(read, (expected, requests), "{case}");
+    }
+}
+
+#[test]
+fn files_are_only_asked_for_between_two_commits_and_when_they_are_wanted() {
+    let (newest, onto) = ("lastMergeSourceCommit", "lastMergeTargetCommit");
+    for (case, name, id, wanted, expected) in [
+        ("both", newest, NEWEST.into(), true, (json!(["a"]), 1)),
+        ("--no-files", newest, NEWEST.into(), false, (Value::Null, 0)),
+        ("no newest", newest, Value::Null, true, (Value::Null, 0)),
+        ("no target", onto, Value::Null, true, (Value::Null, 0)),
+        ("a branch", newest, "main".into(), true, (Value::Null, 0)),
+        ("a url", onto, "../x?y=".into(), true, (Value::Null, 0)),
+    ] {
+        let mut responses = at_commit(name, &id);
+        let answer = page(&[("add", "blob", "/a")], true);
+        responses.insert(comparison(NEWEST, 0), answer);
+        let read = common::collect_with("azure:example/platform", START, NOW, wanted, |url| {
+            common::answer(responses.get(url), url)
+        });
+        assert_eq!(files(12, &read), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_definition_with_paths_picks_the_pull_requests_that_change_them() {
+    let mut responses = at_commit("lastMergeSourceCommit", &NEWEST.into());
+    let touching = page(&[("edit", "blob", "/src/auth/login.rs")], true);
+    responses.insert(comparison(NEWEST, 0), touching);
+    let others = [
+        (13, page(&[("edit", "blob", "/docs/src/auth/a.md")], true)),
+        (14, refused()),
+    ];
+    for (number, answer) in others {
+        let newest = number.to_string().repeat(20);
+        into_release(&mut responses, number, refused());
+        edit(&mut responses, COMPLETED, |listing| {
+            let pull = listing["value"].as_array_mut().unwrap().last_mut();
+            pull.unwrap()["lastMergeSourceCommit"]["commitId"] = newest.as_str().into();
+        });
+        responses.insert(comparison(&newest, 0), answer);
+    }
+    let (collection, transcripts) = collect(&responses);
+    let definition = load("process: p\nitems:\n  kind: change\n  when: merged\n  paths: src/auth/**\nsteps:\n  - name: reviewed\n    event: approval\n    before: merge\n");
+    let report = process::check(&definition, &collection, &[]).unwrap();
+    let rows = report
+        .rows
+        .iter()
+        .map(|row| (row.item.as_str(), row.outcomes.clone()))
+        .collect::<Vec<_>>();
+    let unread = "azure:example/platform/service!14";
+    let reason = format!("not all files {unread} touches were read");
+    assert_eq!(
+        rows,
+        [
+            ("azure:example/platform/service!12", vec![Outcome::Kept]),
+            (unread, vec![Outcome::CannotTell(reason)]),
+        ]
     );
     let state = tempfile::tempdir().unwrap();
     record::store(state.path(), &collection, &transcripts).unwrap();
