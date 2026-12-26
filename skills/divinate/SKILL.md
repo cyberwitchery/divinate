@@ -170,8 +170,8 @@ branches:
 - `named: [build, sast]` asks for one event per name, which is how to ask
   for ci checks by name.
 - a step with `label:` or `asset:` instead of `event:` asks for a label on
-  the item, or a file attached to a release. `attestation:`, `build:`, and
-  `commit:` also replace `event:`, on a release from github. none of them goes
+  the item, or a file attached to a release. on a release, `build:`, `commit:`,
+  and `attestation:` (github only) also replace `event:`. none of them goes
   with `by`, `within`, `before`, `after`, `at least`, `of`, or `named`.
 - patterns use `*` and `?`. quote a pattern that starts with `*`.
 - `uses: <pack>/<check>` hands the judging to a pack. packs are declared in

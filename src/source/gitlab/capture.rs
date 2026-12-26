@@ -283,7 +283,9 @@ fn releases(
     };
     let commits = super::releases::commits(listing);
     let packages = super::releases::packages(listing, id);
-    let branches = super::work::branches(transcripts);
+    let mut branches = super::work::branches(transcripts);
+    // gitlab would split the name and answer for its parts.
+    branches.retain(|branch| !branch.contains(','));
     for commit in &commits {
         for branch in &branches {
             // a bare name can also be a tag's.
