@@ -68,7 +68,7 @@ some more things to keep in mind:
 | were scanner alerts handled in time? | steps on `kind: finding` with `when: open` (github only) |
 | who set a scanner alert aside? | `kind: finding`, `when: dismissed`, and a step with `event: dismissed` and `by: [account, ...]` (github only) |
 | did a named ci job (a secret scan, say) pass before the merge? | `event: check passed` with `named: [job]` and `before: merge` |
-| were changes to sensitive files approved by certain people? | `items.paths` with a pattern, and a step with `by: [account, ...]` (github and gitlab) |
+| were changes to sensitive files approved by certain people? | `items.paths` with a pattern, and a step with `by: [account, ...]` |
 | does every pull request carry one of a set of labels? | a step with `label: [...]` |
 | does every release have an sbom or a signature attached? | steps on `kind: release` with `asset: '<pattern>'` (github and gitlab) |
 | was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance`, `build: succeeded`, or `commit: on a protected branch` (github only) |

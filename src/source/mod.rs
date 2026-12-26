@@ -24,7 +24,7 @@ pub struct Period {
     pub from: String,
     pub until: String,
     /// whether to read the files each change touches. reading them takes a
-    /// request per change and keeps the diffs in the record.
+    /// request per change and keeps the diffs a source sends in the record.
     pub files: bool,
 }
 

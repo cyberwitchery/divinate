@@ -38,6 +38,8 @@ no verdicts.
   output
 - read releases with their attached files, and the files each change touches,
   on github and gitlab
+- on azure devops, read which files each pull request changes, so `paths` works
+  there too. every pull request was `cannot tell`
 - on gitlab, record each job of a merge request's latest pipelines as a check
   under its own name
 - process definitions: select changes by `paths`, select releases, ask for

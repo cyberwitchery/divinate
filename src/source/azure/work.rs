@@ -8,8 +8,8 @@ use time::UtcOffset;
 
 use super::capture::REPOSITORIES;
 use super::capture::{
-    COMPLETED, EVALUATIONS, PULL_REQUESTS, PUSHES, THREADS, WORK_ITEM_LINKS, WORK_ITEM_REVISIONS,
-    WORK_ITEM_STATES,
+    COMPLETED, EVALUATIONS, FILES, PULL_REQUESTS, PUSHES, THREADS, WORK_ITEM_LINKS,
+    WORK_ITEM_REVISIONS, WORK_ITEM_STATES,
 };
 use super::facts::{is_uuid, values};
 use super::facts::{listed, BUILD_VALIDATION};
@@ -17,7 +17,7 @@ use super::HOST;
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::parse_time;
-use crate::source::build::{all, find, Span};
+use crate::source::build::{all, find, object_id, Span};
 use crate::source::work::{Actor, Details, Happened, Item, Reference, Target, Work};
 use crate::transcript::Transcript;
 
@@ -28,6 +28,8 @@ pub(super) struct Pull {
     pub repository_name: String,
     /// the branch it goes into.
     pub target: Option<String>,
+    /// the commit it goes onto, and its own newest one.
+    pub commits: Option<(String, String)>,
 }
 
 /// the pull requests a listing names whose `field` time is in its period. one whose
@@ -46,6 +48,7 @@ pub(super) fn pull_requests(listing: &Transcript, field: &str) -> Vec<Pull> {
                     .to_owned(),
                 repository_name: repository["name"].as_str()?.to_owned(),
                 target: target_branch(pull),
+                commits: commits(pull),
             })
         })
         .collect()
@@ -58,6 +61,16 @@ fn target_branch(pull: &Value) -> Option<String> {
             .strip_prefix("refs/heads/")?
             .to_owned(),
     )
+}
+
+/// the commit a pull request goes onto and its own newest one, when both are
+/// git object ids.
+fn commits(pull: &Value) -> Option<(String, String)> {
+    let commit = |name: &str| {
+        let id = pull[name]["commitId"].as_str()?;
+        object_id(id).then(|| id.to_owned())
+    };
+    commit("lastMergeTargetCommit").zip(commit("lastMergeSourceCommit"))
 }
 
 /// the id of the branch a pull request goes into.
@@ -171,7 +184,7 @@ pub(super) fn derive(
             .map(|transcript| (transcript.contents.subject.as_str(), transcript))
             .collect::<BTreeMap<_, _>>()
     };
-    let (threads, evaluations) = (about(THREADS), about(EVALUATIONS));
+    let (threads, evaluations, files) = (about(THREADS), about(EVALUATIONS), about(FILES));
     // the default branch of each repository, by the repository's id.
     let defaults = all(transcripts, REPOSITORIES)
         .flat_map(listed)
@@ -210,6 +223,7 @@ pub(super) fn derive(
             threads.get(name.as_str()).copied(),
             evaluations.get(name.as_str()).copied(),
         );
+        let files = files.get(name.as_str()).copied();
         let status = pull["status"].as_str();
         let closed_at = match status {
             Some("completed" | "abandoned") => moment_value(&pull["closedDate"]),
@@ -253,8 +267,8 @@ pub(super) fn derive(
                 )
             }),
             description: pull["description"].clone(),
-            files: None,
-            files_from: None,
+            files: Some(paths(&pull, files)),
+            files_from: files.map(|files| files.id.clone()),
         };
         work.item(item, &populations, listing, details)?;
     }
@@ -265,6 +279,41 @@ pub(super) fn derive(
         work.population(kind::CHANGE, aspect::MERGED_CHANGES, &[listing])?;
     }
     work_items(project, project_id, repositories, transcripts, work)
+}
+
+/// the paths of the files a pull request changes, or why they could not be
+/// read. a renamed file has an entry for each of its names.
+fn paths(pull: &Value, files: Option<&Transcript>) -> std::result::Result<Vec<String>, String> {
+    let files = files.ok_or_else(|| match commits(pull) {
+        Some(_) => "its files were not read",
+        None => "azure devops did not say which commits it is between",
+    })?;
+    if let Some(reason) = files.contents.termination.gap() {
+        return Err(reason);
+    }
+    let pages = files
+        .bodies()
+        .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+        .collect::<Vec<_>>();
+    if pages
+        .last()
+        .is_none_or(|last| last["allChangesIncluded"] != true)
+    {
+        return Err("azure devops did not say that these are all of its files".into());
+    }
+    let mut paths = BTreeSet::new();
+    for page in &pages {
+        let changes = page["changes"].as_array();
+        for change in changes.ok_or("azure devops did not list its files")? {
+            let item = &change["item"];
+            if item["isFolder"] != true {
+                let path = item["path"].as_str();
+                let path = path.ok_or("azure devops did not name one of its files")?;
+                paths.insert(path.trim_start_matches('/').to_owned());
+            }
+        }
+    }
+    Ok(paths.into_iter().collect())
 }
 
 /// the work items opened in the period, and what happened to each.

@@ -125,7 +125,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | updates that bypassed a branch’s rules | rule suites | not read | the completion of each pull request |
 | whether an account is a person’s or a bot’s | the account’s type | the account’s `bot` flag, where a response has it | not read |
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
-| changed files | the pull request’s file list | the merge request’s diffs | not read |
+| changed files | the pull request’s file list | the merge request’s diffs | the comparison of the pull request’s newest commit with its target |
 | releases | releases and their assets | releases and their asset links | not read |
 | attestations of attached files | artifact attestations | not read | not read |
 | the commit a release was made from | the release’s tag, and a comparison with each branch read | not read | not read |
@@ -353,6 +353,13 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   “waiting for author” and “rejected” are `changes requested`. a vote that was
   reset to zero is recorded as `approval withdrawn`, and a push to a pull request
   as a `commit`.
+- **changed files.** divinate has azure devops compare the newest commit of a pull
+  request with the commit of its target branch that it goes onto, from where the
+  two parted. that takes one request per thousand files and folders, so usually
+  one per pull request. the answer has their names and no contents. a renamed
+  file counts under both of its names. an open pull request has the files it
+  changed when you collected. when azure devops doesn’t name both commits, or
+  the list isn’t complete, a rule with `paths` answers `cannot tell`.
 - **people and bots.** azure devops doesn’t say whether an account is a
   person’s, so a step with `by: another person` is never `kept` there. it’s
   `cannot tell` when someone other than the author approved, and otherwise the
