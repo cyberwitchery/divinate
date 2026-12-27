@@ -1326,6 +1326,7 @@ fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
         ("delete, sourceRename", "blob", "/Contract/ILog.cs"),
         ("delete, sourceRename", "blob", "/Log.cs"),
         edited("/README.md"),
+        ("edit", "tree", "/external"),
         ("delete", "commit", "/external/mavlink"),
         ("edit", "tree", "/src"),
         ("add", "tree", "/src/a b"),
