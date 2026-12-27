@@ -145,7 +145,9 @@ each of them has two statements of its own. one has the aspect `ticket`,
 ```
 
 `paths` are the files a pull request touches (the example leaves some out).
-it is `null` when divinate couldn’t read them or was told not to. a ticket has
+it is `null` when divinate couldn’t read them or was told not to. on azure
+devops, `transcripts` also has the lists of the folders the files are in. some of
+them can be from an earlier pull request that showed the same folder. a ticket has
 the same fields except `paths` and the two about the target branch, and a
 `description` is left out when there is none. a finding’s label is its severity.
 

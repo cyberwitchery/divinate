@@ -135,7 +135,7 @@ pub(super) fn derive(
                 .then(|| Target::new(base.as_deref(), default_branch, read_branch.as_deref())),
             description: listed["body"].clone(),
             files: change.then(|| paths(files)),
-            files_from: files.map(|files| files.id.clone()),
+            files_from: files.iter().map(|files| files.id.clone()).collect(),
         };
         work.item(item, &populations, listing, details)?;
     }

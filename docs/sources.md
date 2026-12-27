@@ -363,11 +363,18 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   a rule with `paths` answers `cannot tell`. divinate reads the opened pull
   requests first and the completed ones after that. when one is in both lists
   with different commits, it changed in between, and is `cannot tell`, too.
-  azure devops doesn’t list a file when only its mode changed, such as a script
-  that was made executable. a pull request with nothing but such changes is
-  `cannot tell`, too, and so is one whose commits together change nothing. when
-  something else changed in the same folder or below it, divinate doesn’t notice
-  that the file is missing.
+- **changed modes.** azure devops’ comparison leaves out a file when only its mode
+  changed, such as a script that was made executable. it does list the folders
+  above that file, with git’s id of each before and after. so divinate also reads
+  what is in the top folder and in each listed folder that was there before. those
+  lists don’t have modes either, but git makes a folder’s id from the names, ids,
+  and modes of what’s in it, so divinate tries which files have to be executable
+  to get that id. when a folder has too many executable files for that, it asks
+  for the modes, which azure devops only shows with a token. when a folder can’t
+  be read or its modes stay unknown, a rule with `paths` answers `cannot tell`.
+  what one pull request showed of a folder isn’t read again for the next. on nine
+  public projects with 293 pull requests, this took two more requests for half of
+  the pull requests, 4.7 on average, and 268 for the largest one.
 - **people and bots.** azure devops doesn’t say whether an account is a
   person’s, so a step with `by: another person` is never `kept` there. it’s
   `cannot tell` when someone other than the author approved, and otherwise the

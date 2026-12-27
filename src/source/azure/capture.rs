@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::folders::{compared, Folders, Wanted};
 use crate::error::{Error, Result};
 use crate::source::build::all;
 use crate::source::reading::{self, diagnostic, failure, percent_encode, Api, Reader};
@@ -43,6 +44,10 @@ pub const PULL_REQUESTS: &str = "azure/pull-requests/v1";
 pub const THREADS: &str = "azure/pull-request-threads/v1";
 /// the names of the files one pull request changes.
 pub const FILES: &str = "azure/pull-request-files/v1";
+/// what one folder holds at one commit.
+pub const FOLDERS: &str = "azure/folder/v1";
+/// what one folder holds, with modes, by git's id of the folder.
+pub const FOLDER_MODES: &str = "azure/folder-modes/v1";
 /// the pull requests of one project completed in a period.
 pub const COMPLETED: &str = "azure/completed-pull-requests/v1";
 /// how each policy judged one pull request.
@@ -311,6 +316,7 @@ fn changes(
     transcripts.extend([opened, completed]);
     // the policies of every other branch a pull request of the period goes into.
     let mut targets = BTreeSet::new();
+    let mut known = Folders::default();
     for pull in pulls {
         targets.extend(pull.target.clone().map(|target| {
             (
@@ -341,7 +347,7 @@ fn changes(
             transcripts.push(reader.read(resource, &about, &[("number", &number)], url)?);
         }
         if let Some((onto, newest)) = pull.commits.filter(|_| period.files) {
-            transcripts.push(reader.read(
+            let files = reader.read(
                 FILES,
                 &about,
                 &[("number", &number)],
@@ -349,7 +355,12 @@ fn changes(
                     "{base}/git/repositories/{}/diffs/commits?baseVersionType=commit&baseVersion={onto}&targetVersionType=commit&targetVersion={newest}&diffCommonCommit=true&%24top={COMPARED}&%24skip=0&api-version=7.1",
                     pull.repository_id
                 ),
-            )?);
+            )?;
+            let repository = format!("{subject}/{}", pull.repository_name);
+            let base = format!("{base}/git/repositories/{}", pull.repository_id);
+            let read = folders(reader, &base, &repository, &files, &mut known)?;
+            transcripts.push(files);
+            transcripts.extend(read);
         }
     }
     for (name, id, target) in targets {
@@ -364,6 +375,51 @@ fn changes(
         }
     }
     Ok(())
+}
+
+/// what the folders hold that a comparison lists as edited, as far as it isn't
+/// known yet. the comparison leaves out a file when only its mode changed.
+fn folders(
+    reader: &mut Reader,
+    base: &str,
+    repository: &str,
+    files: &Transcript,
+    known: &mut Folders,
+) -> Result<Vec<Transcript>> {
+    let mut transcripts = Vec::new();
+    let Ok(compared) = compared(files) else {
+        return Ok(transcripts);
+    };
+    while let Err(wanted) = known.files(&compared) {
+        if wanted.is_empty() {
+            break;
+        }
+        for wanted in wanted {
+            if known.refuses(&wanted) {
+                continue;
+            }
+            let read = match &wanted {
+                Wanted::Entries { folder, commit } => reader.read(
+                    FOLDERS,
+                    repository,
+                    &[("folder", folder), ("commit", commit)],
+                    format!(
+                        "{base}/items?scopePath={}&recursionLevel=OneLevel&versionDescriptor.version={commit}&versionDescriptor.versionType=commit&api-version=7.1",
+                        percent_encode(folder)
+                    ),
+                )?,
+                Wanted::Modes { id } => reader.read(
+                    FOLDER_MODES,
+                    repository,
+                    &[("id", id)],
+                    format!("{base}/trees/{id}?api-version=7.1"),
+                )?,
+            };
+            known.learn(&read);
+            transcripts.push(read);
+        }
+    }
+    Ok(transcripts)
 }
 
 /// the work items opened in the period, the states of their types, and their links.

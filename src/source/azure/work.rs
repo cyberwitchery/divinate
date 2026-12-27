@@ -8,11 +8,12 @@ use time::UtcOffset;
 
 use super::capture::REPOSITORIES;
 use super::capture::{
-    COMPLETED, EVALUATIONS, FILES, PULL_REQUESTS, PUSHES, THREADS, WORK_ITEM_LINKS,
-    WORK_ITEM_REVISIONS, WORK_ITEM_STATES,
+    COMPLETED, EVALUATIONS, FILES, FOLDERS, FOLDER_MODES, PULL_REQUESTS, PUSHES, THREADS,
+    WORK_ITEM_LINKS, WORK_ITEM_REVISIONS, WORK_ITEM_STATES,
 };
 use super::facts::{is_uuid, values};
 use super::facts::{listed, BUILD_VALIDATION};
+use super::folders::{compared, Folders};
 use super::HOST;
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
@@ -194,7 +195,8 @@ pub(super) fn derive(
             .map(|transcript| (transcript.contents.subject.as_str(), transcript))
             .collect::<BTreeMap<_, _>>()
     };
-    let (threads, evaluations, files) = (about(THREADS), about(EVALUATIONS), about(FILES));
+    let (threads, evaluations) = (about(THREADS), about(EVALUATIONS));
+    let mut paths = paths(transcripts);
     // the default branch of each repository, by the repository's id.
     let defaults = all(transcripts, REPOSITORIES)
         .flat_map(listed)
@@ -233,7 +235,7 @@ pub(super) fn derive(
             threads.get(name.as_str()).copied(),
             evaluations.get(name.as_str()).copied(),
         );
-        let files = files.get(name.as_str()).copied();
+        let (files, files_from) = paths_of(&pull, paths.remove(name.as_str()));
         let status = pull["status"].as_str();
         let closed_at = match status {
             Some("completed" | "abandoned") => moment_value(&pull["closedDate"]),
@@ -277,8 +279,8 @@ pub(super) fn derive(
                 )
             }),
             description: pull["description"].clone(),
-            files: Some(paths(&pull, files)),
-            files_from: files.map(|files| files.id.clone()),
+            files: Some(files),
+            files_from,
         };
         work.item(item, &populations, listing, details)?;
     }
@@ -291,49 +293,42 @@ pub(super) fn derive(
     work_items(project, project_id, repositories, transcripts, work)
 }
 
-/// the paths of the files a pull request changes, or why they could not be
-/// read. a renamed file has an entry for each of its names.
-fn paths(pull: &Value, files: Option<&Transcript>) -> std::result::Result<Vec<String>, String> {
-    commits(pull).ok_or("azure devops did not say which commits it is between")?;
-    let files = files.ok_or("its files were not read")?;
-    if let Some(reason) = files.contents.termination.gap() {
-        return Err(reason);
-    }
-    let pages = files
-        .bodies()
-        .filter_map(|body| serde_json::from_str::<Value>(body).ok())
-        .collect::<Vec<_>>();
-    if pages
-        .last()
-        .is_none_or(|last| last["allChangesIncluded"] != true)
-    {
-        return Err("azure devops did not say that these are all of its files".into());
-    }
-    let mut paths = BTreeSet::new();
-    let (mut folders, mut parents) = (BTreeSet::new(), BTreeSet::new());
-    for page in &pages {
-        // the top folder is never listed. it can only have changed when these differ.
-        if !page["commonCommit"].is_string() || page["commonCommit"] != page["targetCommit"] {
-            folders.insert("");
-        }
-        let changes = page["changes"].as_array();
-        for change in changes.ok_or("azure devops did not list its files")? {
-            let item = &change["item"];
-            let path = item["path"].as_str();
-            let path = path.ok_or("azure devops did not name one of its files")?;
-            parents.extend(path.rsplit_once('/').map(|(parent, _)| parent));
-            if item["isFolder"] == true {
-                folders.insert(path);
-            } else {
-                paths.insert(path.trim_start_matches('/').to_owned());
-            }
+/// the paths of the files a pull request changes, or why they aren't known, and
+/// the ids of the transcripts that say so.
+type Paths = (std::result::Result<Vec<String>, String>, Vec<String>);
+
+/// what was read about the files of one pull request, unless it's not known
+/// which commits it is between.
+fn paths_of(pull: &Value, read: Option<Paths>) -> Paths {
+    let Some((paths, from)) = read else {
+        return (Err("its files were not read".into()), Vec::new());
+    };
+    let known = commits(pull).ok_or("azure devops did not say which commits it is between");
+    (known.map_err(str::to_owned).and(paths), from)
+}
+
+/// the paths of the files each pull request changes, by its name. a renamed
+/// file has an entry for each of its names.
+fn paths(transcripts: &[Transcript]) -> BTreeMap<&str, Paths> {
+    let mut folders = Folders::default();
+    for read in transcripts {
+        if [FOLDERS, FOLDER_MODES].contains(&read.contents.resource.as_str()) {
+            folders.learn(read);
         }
     }
-    // a file is left out when only its mode changed, but its folder is listed.
-    if !folders.is_subset(&parents) {
-        return Err("azure devops did not say what changed in one of its folders".into());
-    }
-    Ok(paths.into_iter().collect())
+    all(transcripts, FILES)
+        .map(|files| {
+            let paths = compared(files).and_then(|compared| {
+                let read = folders.files(&compared);
+                read.map_err(|_| "what is in one of its folders is not known".to_owned())
+            });
+            let paths = match paths {
+                Ok((paths, from)) => (Ok(Vec::from_iter(paths)), Vec::from_iter(from)),
+                Err(reason) => (Err(reason), vec![files.id.clone()]),
+            };
+            (files.contents.subject.as_str(), paths)
+        })
+        .collect()
 }
 
 /// the work items opened in the period, and what happened to each.
@@ -817,7 +812,7 @@ impl<'a> Read<'a> {
             target: None,
             description: field(&latest, "System.Description"),
             files: None,
-            files_from: None,
+            files_from: Vec::new(),
         };
         let references = match (&complete, self.links.get(&id)) {
             (Ok(()), Some((_, relations))) => relations

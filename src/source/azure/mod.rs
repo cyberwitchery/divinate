@@ -6,6 +6,7 @@
 
 mod capture;
 pub mod facts;
+mod folders;
 mod work;
 
 pub use capture::{

@@ -118,7 +118,7 @@ pub(super) fn derive(
                 target: None,
                 description: Value::Null,
                 files: None,
-                files_from: None,
+                files_from: Vec::new(),
             };
             let mut details = Details::unread();
             details.events = if open || !events.is_empty() {
