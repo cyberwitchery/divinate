@@ -312,13 +312,15 @@ into. the step is
 
 - **kept** when a protected branch holds the commit.
 - **broken** when a branch read holds the commit, every branch read was
-  compared with it, and none of those that hold it is protected. on gitlab,
-  when a protected branch wasn’t compared, the list of all branches that hold
-  the commit must have been read. a protected name that no branch has changes nothing.
+  compared with it, and none of those that hold it is protected. on gitlab, the
+  list of what was merged in the period must have been read, and when a
+  protected branch wasn’t compared, the list of all branches that hold the
+  commit too. a protected name that no branch has changes nothing.
 - **cannot tell** when neither a branch read nor a protected one is known to
   hold the commit, since it may be on a branch the collection didn’t read; when
   the commit couldn’t be read; when no protected branch is known to hold it and
-  a comparison, a branch’s protection, or that list on gitlab couldn’t be read; when the platform doesn’t read the commit; or when the collection was
+  a comparison, a branch’s protection, or one of these lists on gitlab couldn’t
+  be read; when the platform doesn’t read the commit; or when the collection was
   made by a version of divinate that didn’t.
 
 whether a branch holds the commit is as of the collection: a branch that is

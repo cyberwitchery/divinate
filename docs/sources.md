@@ -293,7 +293,8 @@ back to `GITLAB_TOKEN`.
   answer for its parts. when no protected branch is known to hold the commit and
   the project protects one that wasn’t compared, by its name or a wildcard,
   divinate also asks gitlab for all branches that hold the commit, and records
-  the protected ones among them. when that list can’t be read to its end, a branch may be missing, and the statement
+  the protected ones among them. when that list or the one of merged merge
+  requests can’t be read to its end, a branch may be missing, and the statement
   says so.
 - **builds.** a link of a release can be to a file in a generic package, with or
   without directories before its name:

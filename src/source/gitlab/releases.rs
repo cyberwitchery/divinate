@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::capture::{
-    HOLDERS, MERGE_BASE, ORIGIN, PACKAGES, PACKAGE_FILES, PROTECTED_BRANCHES, RELEASES,
+    HOLDERS, MERGED, MERGE_BASE, ORIGIN, PACKAGES, PACKAGE_FILES, PROTECTED_BRANCHES, RELEASES,
 };
 use super::facts::wildcard_matches;
 use super::work::actor;
@@ -303,6 +303,14 @@ fn complete<'a>(
     from: &mut Vec<&'a Transcript>,
 ) {
     let mut gaps = Vec::new();
+    if let Some(merged) = find(transcripts, MERGED) {
+        if let Some(reason) = merged.contents.termination.gap() {
+            cite(from, merged);
+            gaps.push(format!(
+                "the branches something was merged into could not be read: {reason}"
+            ));
+        }
+    }
     if undecided(commit, transcripts) {
         let rules = protected(transcripts);
         for reading in all(transcripts, PROTECTED_BRANCHES) {

@@ -260,7 +260,8 @@ the `uid` in `branch`.
 on gitlab, `protected_branches` has the names of the protected branches among
 all those that hold the commit. it’s only there when divinate asked for them,
 because no protected one in `branches` is known to hold the commit and another
-might. when a branch may be missing, since that list couldn’t be read, the value has a `gap` with the reason beside
+might. when a branch may be missing, since that list or the one of merged merge
+requests couldn’t be read, the value has a `gap` with the reason beside
 `branches`, and the note repeats it.
 
 the last statement of a release has the aspect `build`. it holds, for each

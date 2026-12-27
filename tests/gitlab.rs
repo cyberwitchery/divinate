@@ -1121,6 +1121,46 @@ fn a_release_is_not_broken_while_a_protected_branch_may_be_missing() {
 }
 
 #[test]
+fn a_release_is_not_broken_while_the_merged_merge_requests_are_unread() {
+    let failed = (500, r#"{"message":"500 Internal Server Error"}"#.to_owned());
+    let missing = "the branches something was merged into could not be read";
+    let listing = format!("{API}/projects/7/merge_requests?scope=all&state=merged&updated_after=2026-01-01T00%3A00%3A00Z&order_by=updated_at&sort=asc&per_page=100");
+    let later = format!("{listing}&page=2");
+    for (url, answer) in [
+        (&listing, failed),
+        (&listing, forbidden()),
+        (&later, forbidden()),
+    ] {
+        // with nothing protected, gitlab is not asked for more branches.
+        for protected in [&[][..], &["master"]] {
+            let mut responses = held_by(protected, &["main"]);
+            assert_eq!(
+                asked(&responses, aspect::COMMIT, FROM_PROTECTED).1.label(),
+                "broken"
+            );
+            responses.insert(url.clone(), answer.clone());
+            let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
+            let gap = &made_from.reading.value().unwrap()["gap"];
+            assert!(gap.as_str().unwrap().starts_with(missing));
+            assert_eq!(made_from.note.as_deref(), gap.as_str());
+            assert!(matches!(outcome, Outcome::CannotTell(why) if why.contains(missing)));
+        }
+        // a protected branch that holds the commit is enough.
+        for (protected, all) in [("main", &[][..]), ("release/2", &["main", "release/2"])] {
+            let mut responses = held_by(&[protected], all);
+            responses.insert(url.clone(), answer.clone());
+            if all.is_empty() {
+                responses.remove(&holders());
+            } else {
+                responses.insert(merge_base("release%2F2"), (200, commit(RELEASED)));
+            }
+            let outcome = asked(&responses, aspect::COMMIT, FROM_PROTECTED).1;
+            assert_eq!(outcome, Outcome::Kept);
+        }
+    }
+}
+
+#[test]
 fn only_the_commits_gitlab_lists_for_the_releases_of_the_period_are_compared() {
     let (this, other) = (commit(RELEASED), commit(EARLIER));
     let mut responses = releasing(&[
