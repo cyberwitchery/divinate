@@ -262,8 +262,7 @@ pub(super) fn derive(
         let mut from = vec![listing];
         let commit = match deployment["sha"].as_str() {
             Some(sha) if object_id(sha) => {
-                let held = holding(sha, repository, branches, transcripts, &mut from);
-                Ok(json!({ "commit": sha, "branches": held }))
+                Ok(holding(sha, repository, branches, transcripts, &mut from))
             }
             _ => Err("github's answer names no commit it deployed".into()),
         };

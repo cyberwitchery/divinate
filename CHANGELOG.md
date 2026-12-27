@@ -119,6 +119,10 @@ no verdicts.
 - on github, compare the branches read with the commit of each deployment of
   the period, and let a step ask for it with `commit: on a protected branch`,
   as for a release
+- on github, look for the commit of a release or deployment on the protected
+  branches no pull request of the period goes into, when no protected branch
+  read is known to hold it. `commit: on a protected branch` was `broken` for a
+  commit on such a branch and an unprotected one
 - a step with `named` or `of: required checks` looks at every event by an
   account, not only its first. the built-in sources name no account for a
   check, so this only showed in the collection of a pack

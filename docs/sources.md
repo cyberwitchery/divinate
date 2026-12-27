@@ -128,7 +128,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | changed files | the pull request’s file list | the merge request’s diffs | the comparison of the pull request’s newest commit with its target |
 | releases | releases and their assets | releases and their asset links | not read |
 | attestations of attached files | artifact attestations | not read | not read |
-| the commit a release was made from | the release’s tag, and a comparison with each branch read | the list of releases, the merge base with each branch read, and for some the list of branches that hold it | not read |
+| the commit a release was made from | the release’s tag, a comparison with each branch read, and for some the list of protected branches and a comparison with those | the list of releases, the merge base with each branch read, and for some the list of branches that hold it | not read |
 | the run that built an attached file | the workflow run the file’s provenance names | the pipeline that uploaded it to a package | not read |
 | deployments | deployments, their statuses, and the reviews of the run that made each one | not read | not read |
 | findings | code scanning, dependabot, and secret scanning alerts | not read | not read |
@@ -208,7 +208,12 @@ read access to the repository covers most rows. these need more:
   github’s `behind` or `identical` means the branch’s history holds it. that
   is as of the collection. when the branch doesn’t hold the commit, github’s
   answer includes the diff between the two, and it’s stored even with
-  `--no-files`.
+  `--no-files`. when no protected branch is known to hold the commit, divinate
+  asks github for the repository’s protected branches, by classic protection or
+  a ruleset, and compares the ones it hasn’t yet, in the order of their names,
+  until one holds the commit. it does so after everything else was read, and
+  doesn’t read the settings of these branches. when the list or a comparison
+  can’t be read and none is found, the statement says so.
 - **builds.** when a file’s slsa provenance v1 attestation names its run as
   `https://github.com/{owner}/{repository}/actions/runs/{id}`, with or without
   `/attempts/{attempt}`, divinate reads that run, or that attempt of it, once
@@ -238,6 +243,10 @@ read access to the repository covers most rows. these need more:
   period, one per distinct run their statuses name, and for each distinct commit
   deployed one per branch read. on a repository that deploys often, this can be
   hundreds of requests.
+
+  when no protected branch read is known to hold one of these commits, the list
+  of protected branches takes one request per hundred, once per collection, and
+  each such commit at most one per protected branch that wasn’t read.
 
 ## gitlab
 

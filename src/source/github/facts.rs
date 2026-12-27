@@ -753,6 +753,21 @@ fn protection_reading(transcript: &Transcript, branch: &str) -> Result<Reading> 
     }
 }
 
+/// whether the readings of a branch's settings say that classic protection or a
+/// ruleset governs it.
+pub(super) fn protected(branch: &str, transcripts: &[Transcript]) -> bool {
+    let of = |resource| {
+        build::all(transcripts, resource)
+            .find(|reading| reading.parameter("branch") == Some(branch))
+    };
+    let classic = of(BRANCH_PROTECTION)
+        .is_some_and(|reading| matches!(reading.contents.termination, Termination::Exhausted));
+    classic
+        || of(BRANCH_RULES).is_some_and(|reading| {
+            reading.contents.termination.gap().is_none() && !items(reading).is_empty()
+        })
+}
+
 fn rules_reading(transcript: &Transcript, branch: &str) -> Result<Reading> {
     if let Some(reason) = transcript.contents.termination.gap() {
         return Ok(Reading::gap(reason));

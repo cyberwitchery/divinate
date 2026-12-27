@@ -964,7 +964,7 @@ impl<'a> Index<'a> {
                 Err(other) => unknown.push(format!("{name} ({})", other.label())),
             }
         }
-        // gitlab's list of every branch that holds the commit, where it was read.
+        // the protected branches found to hold the commit, where they were looked for.
         let listed = value["protected_branches"].as_array();
         if listed.is_some_and(|names| !names.is_empty()) {
             Outcome::Kept
