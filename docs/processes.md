@@ -303,20 +303,23 @@ steps:
 
 | commit | github | gitlab | azure devops |
 |---|---|---|---|
-| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | the commit gitlab lists for the release is in the history of a branch the collection read that one of the project’s protected branches matches, by its name or a wildcard | not read |
+| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | the commit gitlab lists for the release is in the history of a branch that one of the project’s protected branches matches, by its name or a wildcard | not read |
 
 the branches read are the default branch and the branches the changes of the
-period go into. on gitlab, only the ones something was merged into count. the
-step is
+period go into. on gitlab, only the ones something was merged into count, but
+divinate also looks for the commit on protected branches nothing was merged
+into. the step is
 
-- **kept** when one of them is protected and holds the commit.
+- **kept** when a protected branch holds the commit.
 - **broken** when a branch read holds the commit, every branch read was
-  compared with it, and none of those that hold it is protected.
-- **cannot tell** when no branch read holds the commit, since it may be on a
-  branch the collection didn’t read; when the commit couldn’t be read; when no
-  protected branch is known to hold it and a comparison or a branch’s
-  protection couldn’t be read; when the platform doesn’t read the commit; or
-  when the collection was made by a version of divinate that didn’t.
+  compared with it, and none of those that hold it is protected. on gitlab,
+  when a protected branch wasn’t compared, the list of all branches that hold
+  the commit must have been read. a protected name that no branch has changes nothing.
+- **cannot tell** when neither a branch read nor a protected one is known to
+  hold the commit, since it may be on a branch the collection didn’t read; when
+  the commit couldn’t be read; when no protected branch is known to hold it and
+  a comparison, a branch’s protection, or that list on gitlab couldn’t be read; when the platform doesn’t read the commit; or when the collection was
+  made by a version of divinate that didn’t.
 
 whether a branch holds the commit is as of the collection: a branch that is
 later reset no longer holds it, and one the commit is merged into later does.

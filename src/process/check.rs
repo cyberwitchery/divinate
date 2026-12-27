@@ -917,7 +917,7 @@ impl<'a> Index<'a> {
     }
 
     /// whether the commit a release was made from is in the history of a
-    /// protected branch, of the branches the collection read.
+    /// protected branch, of the branches the collection read or found.
     fn made_from(&self, commit: Commit, target: &Entity) -> Outcome {
         let Commit::OnProtectedBranch = commit;
         if target.kind == kind::DEPLOYMENT {
@@ -964,7 +964,15 @@ impl<'a> Index<'a> {
                 Err(other) => unknown.push(format!("{name} ({})", other.label())),
             }
         }
-        if !unknown.is_empty() {
+        // gitlab's list of every branch that holds the commit, where it was read.
+        let listed = value["protected_branches"].as_array();
+        if listed.is_some_and(|names| !names.is_empty()) {
+            Outcome::Kept
+        } else if let Some(gap) = value["gap"].as_str() {
+            Outcome::CannotTell(format!(
+                "no protected branch is known to hold commit {sha}, and a branch may be missing ({gap})"
+            ))
+        } else if !unknown.is_empty() {
             Outcome::CannotTell(format!(
                 "no protected branch read is known to hold commit {sha}, and {} could not be told",
                 unknown.join(", ")

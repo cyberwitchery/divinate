@@ -128,7 +128,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | changed files | the pull request’s file list | the merge request’s diffs | the comparison of the pull request’s newest commit with its target |
 | releases | releases and their assets | releases and their asset links | not read |
 | attestations of attached files | artifact attestations | not read | not read |
-| the commit a release was made from | the release’s tag, and a comparison with each branch read | the list of releases, and the merge base with each branch read | not read |
+| the commit a release was made from | the release’s tag, and a comparison with each branch read | the list of releases, the merge base with each branch read, and for some the list of branches that hold it | not read |
 | the run that built an attached file | the workflow run the file’s provenance names | the pipeline that uploaded it to a package | not read |
 | deployments | deployments, their statuses, and the reviews of the run that made each one | not read | not read |
 | findings | code scanning, dependabot, and secret scanning alerts | not read | not read |
@@ -290,7 +290,11 @@ back to `GITLAB_TOKEN`.
   each branch whose settings it read, once per commit. when that is the commit
   itself, the branch’s history holds it. that is as of the collection. a branch
   with a comma in its name isn’t compared, since gitlab would split the name and
-  answer for its parts.
+  answer for its parts. when no protected branch is known to hold the commit and
+  the project protects one that wasn’t compared, by its name or a wildcard,
+  divinate also asks gitlab for all branches that hold the commit, and records
+  the protected ones among them. when that list can’t be read to its end, a branch may be missing, and the statement
+  says so.
 - **builds.** a link of a release can be to a file in a generic package, with or
   without directories before its name:
   `https://gitlab.com/api/v4/projects/{project}/packages/generic/{package}/{version}/{file}`.
@@ -326,7 +330,8 @@ back to `GITLAB_TOKEN`.
   with 2,236 pushes to their default branches, that was 283 requests, all in four
   of them.
 
-  releases take one request for each distinct commit and each branch read. each
+  releases take one request for each distinct commit and each branch read. a
+  commit whose branches are asked for takes one more per hundred of them. each
   distinct package they link to takes one, and one more per hundred files in it.
 
   gitlab.com allows an account on the free plan 100 requests a minute and 5,000

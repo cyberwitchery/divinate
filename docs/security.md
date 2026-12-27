@@ -41,6 +41,8 @@ directory holds:
   on gitlab the ones in the commits it makes for merged results pipelines, in
   the commits of releases, and in the newest commit each of those has in common
   with a branch
+- on gitlab, the names of all branches that hold the commit of a release, when
+  no protected branch divinate compared is known to
 - repository and organisation settings as the platform returned them. these
   can include things like a billing email address
 - scanner alerts, including where in the code a finding is

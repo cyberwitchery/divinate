@@ -5,11 +5,14 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::capture::{MERGE_BASE, ORIGIN, PACKAGES, PACKAGE_FILES, RELEASES};
+use super::capture::{
+    HOLDERS, MERGE_BASE, ORIGIN, PACKAGES, PACKAGE_FILES, PROTECTED_BRANCHES, RELEASES,
+};
+use super::facts::wildcard_matches;
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
-use crate::source::build::{all, cite, find, items, object_id, peek, Span};
+use crate::source::build::{all, cite, find, items, list, object_id, peek, Span};
 use crate::source::reading::percent_decode;
 use crate::source::work::{self, Commit, Contains, Release, Work};
 use crate::transcript::{Termination, Transcript};
@@ -241,11 +244,90 @@ pub(super) fn derive(
             .map(|commit| {
                 let asked = (MERGE_BASE, contains as Contains);
                 let held = work::holding(commit, project, branches, asked, transcripts, &mut from);
-                json!({ "tag": tag, "commit": commit, "branches": held })
+                let mut made = json!({ "tag": tag, "commit": commit, "branches": held });
+                complete(&mut made, commit, transcripts, &mut from);
+                made
             });
         work.commit(kind::RELEASE, &id, Commit { commit, from })?;
     }
     work.population(kind::RELEASE, aspect::RELEASES, &[listing])
+}
+
+/// the names and wildcards of the project's protected branches, when the whole
+/// list of them was read.
+fn protected(transcripts: &[Transcript]) -> Vec<String> {
+    find(transcripts, PROTECTED_BRANCHES)
+        .filter(|rules| rules.contents.termination.gap().is_none())
+        .map(items)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|rule| rule["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// whether a protected branch may hold a commit although none of those compared
+/// with it is known to: a wildcard can match others, and a name may not have
+/// been compared.
+pub(super) fn undecided(commit: &str, transcripts: &[Transcript]) -> bool {
+    let rules = protected(transcripts);
+    let compared = all(transcripts, MERGE_BASE)
+        .filter(|reading| reading.parameter("commit") == Some(commit))
+        .filter_map(|reading| Some((reading.parameter("branch")?, contains(reading).ok()?)))
+        .collect::<Vec<_>>();
+    let kept = compared
+        .iter()
+        .any(|(branch, holds)| *holds && rules.iter().any(|rule| wildcard_matches(rule, branch)));
+    let settled = |rule: &String| compared.iter().any(|(branch, _)| branch == rule);
+    !kept && rules.iter().any(|rule| !settled(rule))
+}
+
+/// the branches gitlab lists as holding a commit, or why they are not known.
+fn holders(listing: &Transcript) -> std::result::Result<BTreeSet<String>, String> {
+    if let Some(reason) = listing.contents.termination.gap() {
+        return Err(reason);
+    }
+    let name = |branch: &Value| branch["name"].as_str().map(str::to_owned);
+    list(listing)
+        .ok()
+        .and_then(|branches| branches.iter().map(name).collect())
+        .ok_or_else(|| "gitlab's answer is no list of branches".into())
+}
+
+/// add to what is known of a release's commit the protected branches among all
+/// those that hold it, where they were asked for, and why a branch may be
+/// missing, adding the readings that said so to `from`.
+fn complete<'a>(
+    made: &mut Value,
+    commit: &str,
+    transcripts: &'a [Transcript],
+    from: &mut Vec<&'a Transcript>,
+) {
+    let mut gaps = Vec::new();
+    if undecided(commit, transcripts) {
+        let rules = protected(transcripts);
+        for reading in all(transcripts, PROTECTED_BRANCHES) {
+            cite(from, reading);
+        }
+        let names = all(transcripts, HOLDERS)
+            .find(|reading| reading.parameter("commit") == Some(commit))
+            .ok_or_else(|| "it was not read".to_owned())
+            .and_then(|reading| {
+                cite(from, reading);
+                holders(reading)
+            });
+        match names {
+            Ok(mut names) => {
+                names.retain(|name| rules.iter().any(|rule| wildcard_matches(rule, name)));
+                made["protected_branches"] = json!(names);
+            }
+            Err(reason) => gaps.push(format!(
+                "the list of the branches that hold it is not known: {reason}"
+            )),
+        }
+    }
+    if !gaps.is_empty() {
+        made["gap"] = gaps.join("; ").into();
+    }
 }
 
 /// whether the newest commit a branch and a commit have in common is that

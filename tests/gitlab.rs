@@ -9,7 +9,7 @@ use divinate::model::{aspect, Statement};
 use divinate::process::{self, Outcome};
 use divinate::record::{self, Collection};
 use divinate::source;
-use divinate::source::gitlab::{MERGE_BASE, PACKAGES, PACKAGE_FILES};
+use divinate::source::gitlab::{HOLDERS, MERGE_BASE, PACKAGES, PACKAGE_FILES};
 use divinate::transcript::Transcript;
 use divinate::verify;
 use serde_json::{json, Value};
@@ -947,6 +947,38 @@ fn merge_base(branch: &str) -> String {
     format!("{API}/projects/7/repository/merge_base?refs%5B%5D={RELEASED}&refs%5B%5D=refs%2Fheads%2F{branch}")
 }
 
+/// where gitlab lists every branch that holds the commit of a release.
+fn holders() -> String {
+    format!("{API}/projects/7/repository/commits/{RELEASED}/refs?type=branch&per_page=100")
+}
+
+/// the protected branches of the project.
+fn protect(responses: &mut Responses, names: &[&str]) {
+    let rules = names.iter().map(|name| format!(r#"{{"name":"{name}"}}"#));
+    let rules = rules.collect::<Vec<_>>().join(",");
+    let listing = format!("{API}/projects/7/protected_branches?per_page=100");
+    responses.insert(listing, page(&[&rules]));
+}
+
+/// a list of branches, as gitlab answers for a commit.
+fn refs(names: &[&str]) -> (u16, String) {
+    let names = names
+        .iter()
+        .map(|name| format!(r#"{{"type":"branch","name":"{name}"}}"#));
+    page(&[&names.collect::<Vec<_>>().join(",")])
+}
+
+/// a release `main` holds and `release/2` does not, with these protected
+/// branches, and every branch that holds it.
+fn held_by(protected: &[&str], all: &[&str]) -> Responses {
+    let mut responses = releasing(&[&release("v1", &commit(RELEASED), "")]);
+    responses.insert(merge_base("main"), (200, commit(RELEASED)));
+    responses.insert(merge_base("release%2F2"), (200, commit(EARLIER)));
+    protect(&mut responses, protected);
+    responses.insert(holders(), refs(all));
+    responses
+}
+
 fn commit(sha: &str) -> String {
     format!(r#"{{"id":"{sha}","short_id":"{}"}}"#, &sha[..8])
 }
@@ -984,19 +1016,27 @@ fn a_release_is_kept_when_a_protected_branch_holds_its_commit() {
         responses.insert(merge_base("release%2F2"), other.clone());
         let rules = format!("{API}/projects/7/protected_branches?per_page=100");
         responses.insert(rules, page(&[&format!(r#"{{"name":"{protected}"}}"#)]));
+        responses.insert(holders(), refs(&["main"]));
         let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
         let (field, said) = match contains {
             Ok(contains) => ("contains", json!(contains)),
             Err(reason) => ("gap", json!(reason)),
         };
-        let expected = json!({ "tag": "v1", "commit": RELEASED, "branches": [
+        let mut expected = json!({ "tag": "v1", "commit": RELEASED, "branches": [
             { "branch": "gitlab.com/branch/7/main", "name": "main", "contains": main == &held },
             { "branch": "gitlab.com/branch/7/release/2", "name": "release/2", field: said },
         ]});
+        // gitlab is asked for all branches that hold the commit only where a
+        // protected one may be among those not compared.
+        let listed = answer != "kept" && protected != "main";
+        if listed {
+            expected["protected_branches"] = json!([]);
+        }
         assert_eq!(made_from.reading.value(), Some(&expected));
         assert_eq!(made_from.note.is_some(), contains.is_err());
-        // the list of releases, and an answer for each branch.
-        assert_eq!(made_from.transcripts.len(), 3);
+        // the list of releases, and an answer for each branch. then the
+        // protected branches, and the list of those that hold the commit.
+        assert_eq!(made_from.transcripts.len(), if listed { 5 } else { 3 });
         assert_eq!(outcome.label(), answer, "{other:?} {protected}");
     }
 }
@@ -1008,6 +1048,7 @@ fn a_branch_with_a_comma_in_its_name_is_not_compared() {
     responses.insert(listing, page(&[&release("v1", &commit(RELEASED), "")]));
     let rules = format!("{API}/projects/7/protected_branches?per_page=100");
     responses.insert(rules, page(&[r#"{"name":"x,main"}"#]));
+    responses.insert(holders(), refs(&["main"]));
     // asked about `x,main`, gitlab answers for `x` and `main`.
     for branch in ["main", "x%2Cmain"] {
         responses.insert(merge_base(branch), (200, commit(RELEASED)));
@@ -1019,6 +1060,64 @@ fn a_branch_with_a_comma_in_its_name_is_not_compared() {
     ]);
     assert_eq!(made_from.reading.value().unwrap()["branches"], expected);
     assert_eq!(outcome.label(), "cannot tell");
+}
+
+#[test]
+fn a_protected_branch_nothing_was_merged_into_counts() {
+    for (protected, all, listed, answer) in [
+        (
+            &["release/9"][..],
+            &["main", "release/9"][..],
+            &["release/9"][..],
+            "kept",
+        ),
+        (
+            &["release/*"],
+            &["main", "release/9"],
+            &["release/9"],
+            "kept",
+        ),
+        (&["x,main"], &["main", "x,main"], &["x,main"], "kept"),
+        (&["release/9"], &["main"], &[], "broken"),
+        (&["release/*"], &["main", "releases"], &[], "broken"),
+        // no branch has this name.
+        (&["master"], &["main", "fix"], &[], "broken"),
+    ] {
+        let responses = held_by(protected, all);
+        let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
+        let value = made_from.reading.value().unwrap();
+        assert_eq!(value["protected_branches"], json!(listed));
+        assert_eq!(made_from.note, None);
+        assert_eq!(outcome.label(), answer, "{protected:?} {all:?}");
+    }
+    // the list can go on.
+    let mut responses = held_by(&["release/*"], &["main"]);
+    responses.insert(format!("{}&page=2", holders()), refs(&["release/9"]));
+    let outcome = asked(&responses, aspect::COMMIT, FROM_PROTECTED).1;
+    assert_eq!(outcome, Outcome::Kept);
+}
+
+#[test]
+fn a_release_is_not_broken_while_a_protected_branch_may_be_missing() {
+    let failed = (500, r#"{"message":"500 Internal Server Error"}"#.to_owned());
+    let odd = (200, r#"{"message":"OK"}"#.to_owned());
+    let unlisted = "the list of the branches that hold it";
+    for protected in ["release/9", "release/*"] {
+        let whole = held_by(&[protected], &["main"]);
+        for answer in [&failed, &forbidden(), &odd] {
+            let mut responses = whole.clone();
+            responses.insert(holders(), answer.clone());
+            let (made_from, outcome) = asked(&responses, aspect::COMMIT, FROM_PROTECTED);
+            assert!(made_from.note.unwrap().contains(unlisted));
+            assert!(matches!(outcome, Outcome::CannotTell(why) if why.contains(unlisted)));
+        }
+        let mut cut = whole.clone();
+        cut.insert(format!("{}&page=2", holders()), forbidden());
+        let outcome = asked(&cut, aspect::COMMIT, FROM_PROTECTED).1;
+        assert_eq!(outcome.label(), "cannot tell");
+        let outcome = without(&whole, HOLDERS, 1, FROM_PROTECTED);
+        assert_eq!(outcome.label(), "cannot tell");
+    }
 }
 
 #[test]

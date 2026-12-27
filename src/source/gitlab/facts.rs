@@ -447,7 +447,7 @@ fn checks_reading(project: &Value, branch: &str) -> Result<Reading> {
 }
 
 /// gitlab's branch wildcard: `*` stands for any run of characters.
-fn wildcard_matches(pattern: &str, name: &str) -> bool {
+pub(super) fn wildcard_matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let first = parts.next().unwrap_or_default();
     let Some(mut rest) = name.strip_prefix(first) else {

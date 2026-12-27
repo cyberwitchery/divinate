@@ -57,6 +57,8 @@ pub const DIFFS: &str = "gitlab/merge-request-diffs/v1";
 pub const RELEASES: &str = "gitlab/releases/v1";
 /// the newest commit one branch and the commit of a release have in common.
 pub const MERGE_BASE: &str = "gitlab/merge-base/v1";
+/// every branch whose history holds the commit of a release.
+pub const HOLDERS: &str = "gitlab/commit-branches/v1";
 /// the generic packages of one project that a name and a version find.
 pub const PACKAGES: &str = "gitlab/generic-packages/v1";
 /// the files of one package, each with the pipelines that uploaded it.
@@ -269,8 +271,9 @@ fn project(
     releases(reader, &subject, &base, id, transcripts)
 }
 
-/// read which branches hold the commit of each release of the period, and the
-/// packages its links are to.
+/// read which branches hold the commit of each release of the period, all of
+/// them where a protected one that was not compared may, and the packages its
+/// links are to.
 fn releases(
     reader: &mut Reader,
     subject: &str,
@@ -295,6 +298,14 @@ fn releases(
                 subject,
                 &[("branch", branch), ("commit", commit)],
                 format!("{base}/repository/merge_base?refs%5B%5D={commit}&refs%5B%5D={head}"),
+            )?);
+        }
+        if super::releases::undecided(commit, transcripts) {
+            transcripts.push(reader.read(
+                HOLDERS,
+                subject,
+                &[("commit", commit)],
+                format!("{base}/repository/commits/{commit}/refs?type=branch&per_page=100"),
             )?);
         }
     }

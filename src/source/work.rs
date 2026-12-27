@@ -78,8 +78,8 @@ pub(crate) struct Release {
 /// the commit a release was made from or a deployment deployed, as its source
 /// told it.
 pub(crate) struct Commit<'a> {
-    /// the tag of a release, the commit, and whether each branch read holds it;
-    /// or why the commit is not known.
+    /// the tag of a release, the commit, whether each branch read holds it, and
+    /// under `gap` why a branch may be missing; or why the commit is not known.
     pub commit: std::result::Result<Value, String>,
     /// the readings that said so.
     pub from: Vec<&'a Transcript>,
@@ -625,21 +625,23 @@ impl<'a> Work<'a> {
             reading,
             &commit.from,
         );
-        let unknown = statement
-            .reading
-            .value()
+        let value = statement.reading.value();
+        let missing = value.and_then(|value| value["gap"].as_str().map(str::to_owned));
+        let unknown = value
             .and_then(|value| value["branches"].as_array())
             .into_iter()
             .flatten()
             .filter(|branch| branch["gap"].is_string())
             .filter_map(|branch| branch["name"].as_str())
             .collect::<Vec<_>>();
-        if !unknown.is_empty() {
-            statement.note = Some(format!(
+        let unknown = (!unknown.is_empty()).then(|| {
+            format!(
                 "whether {} holds the commit could not be read",
                 unknown.join(", ")
-            ));
-        }
+            )
+        });
+        let notes = unknown.into_iter().chain(missing).collect::<Vec<_>>();
+        statement.note = (!notes.is_empty()).then(|| notes.join("; "));
         self.derived.statements.push(statement);
         Ok(())
     }
