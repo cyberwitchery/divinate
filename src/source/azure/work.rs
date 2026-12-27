@@ -73,6 +73,16 @@ fn commits(pull: &Value) -> Option<(String, String)> {
     commit("lastMergeTargetCommit").zip(commit("lastMergeSourceCommit"))
 }
 
+/// count a pull request of the opened ones as merged, too, now that `completed`
+/// lists it. when that names other commits, it changed between the two readings,
+/// and neither list says for sure which commits it is between.
+fn also_completed(pull: &mut Value, populations: &mut Vec<&'static str>, completed: &Value) {
+    populations.push(aspect::MERGED_CHANGES);
+    if commits(pull) != commits(completed) {
+        pull["lastMergeSourceCommit"] = Value::Null;
+    }
+}
+
 /// the id of the branch a pull request goes into.
 fn into(pull: &Value) -> Option<String> {
     let (name, id) = target_branch(pull).zip(pull["repository"]["id"].as_str())?;
@@ -205,7 +215,7 @@ pub(super) fn derive(
                 .iter_mut()
                 .find(|(known, ..)| known["pullRequestId"] == pull["pullRequestId"]);
             match known {
-                Some((_, populations, _)) => populations.push(aspect::MERGED_CHANGES),
+                Some((known, populations, _)) => also_completed(known, populations, &pull),
                 None => listed.push((pull, vec![aspect::MERGED_CHANGES], listing)),
             }
         }
@@ -284,10 +294,8 @@ pub(super) fn derive(
 /// the paths of the files a pull request changes, or why they could not be
 /// read. a renamed file has an entry for each of its names.
 fn paths(pull: &Value, files: Option<&Transcript>) -> std::result::Result<Vec<String>, String> {
-    let files = files.ok_or_else(|| match commits(pull) {
-        Some(_) => "its files were not read",
-        None => "azure devops did not say which commits it is between",
-    })?;
+    commits(pull).ok_or("azure devops did not say which commits it is between")?;
+    let files = files.ok_or("its files were not read")?;
     if let Some(reason) = files.contents.termination.gap() {
         return Err(reason);
     }

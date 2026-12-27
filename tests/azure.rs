@@ -1478,3 +1478,46 @@ fn a_definition_with_paths_picks_the_pull_requests_that_change_them() {
     record::store(state.path(), &collection, &transcripts).unwrap();
     assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
 }
+
+#[test]
+fn files_are_unknown_when_the_two_lists_name_different_commits() {
+    let opened = COMPLETED.replace("=completed&", "=all&");
+    let opened = opened.replace("=closed&", "=created&");
+    let newest = "/value/0/lastMergeSourceCommit/commitId";
+    let onto = "/value/0/lastMergeTargetCommit/commitId";
+    let definition = load("process: p\nitems:\n  kind: change\n  when: merged\n  paths: src/**\nsteps:\n  - name: reviewed\n    event: approval\n    before: merge\n");
+    let later = || Value::from("b".repeat(40));
+    let none = || json!([]);
+    let unread = "not all files azure:example/platform/service!12 touches were read";
+    let unread = || (Value::Null, vec![Outcome::CannotTell(unread.into())]);
+    let read = || (json!(["README.md"]), vec![]);
+    for (case, list, name, value, expected) in [
+        ("the same", COMPLETED, newest, NEWEST.into(), read()),
+        ("a push", COMPLETED, newest, later(), unread()),
+        ("a new target", COMPLETED, onto, later(), unread()),
+        ("no newest", COMPLETED, newest, Value::Null, unread()),
+        ("only opened", COMPLETED, "/value", none(), read()),
+        ("only completed", &opened, "/value", none(), read()),
+    ] {
+        let mut responses = at_commit("/lastMergeSourceCommit/commitId", &NEWEST.into());
+        // it was completed after the first of the two was read.
+        edit(&mut responses, &opened, |listing| {
+            listing["value"][0]["status"] = "active".into();
+        });
+        edit(&mut responses, list, |listing| {
+            *listing.pointer_mut(name).unwrap() = value;
+        });
+        let answer = page(&[("edit", "blob", "/README.md")], true);
+        responses.insert(comparison(NEWEST, 0), answer);
+        let read = collect(&responses);
+        let (paths, requests) = files(12, &read);
+        let (collection, transcripts) = read;
+        let report = process::check(&definition, &collection, &[]).unwrap();
+        let outcomes = report.rows.into_iter().flat_map(|row| row.outcomes);
+        assert_eq!((paths, outcomes.collect::<Vec<_>>()), expected, "{case}");
+        assert_eq!(requests, 1, "{case}");
+        let state = tempfile::tempdir().unwrap();
+        record::store(state.path(), &collection, &transcripts).unwrap();
+        assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+    }
+}
