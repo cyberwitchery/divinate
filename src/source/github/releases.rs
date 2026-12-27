@@ -10,7 +10,7 @@ use super::capture::{
     ANNOTATED_TAG, ATTESTATIONS, COMPARISON, PROTECTED_BRANCHES, RELEASES, TAG, WORKFLOW_RUN,
 };
 use super::facts;
-use super::work::actor;
+use super::work::{actor, unread_targets};
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
 use crate::source::build::{all, cite, find, items, list, object_id, Span};
@@ -208,6 +208,7 @@ pub(super) fn derive(
     let Some(listing) = find(transcripts, RELEASES) else {
         return Ok(());
     };
+    let missing = unread_targets(transcripts);
     for release in published(listing) {
         let (Some(id), Some(tag), Some(published_at)) = (
             release["id"].as_u64(),
@@ -261,7 +262,7 @@ pub(super) fn derive(
         // the signatures of the attestations are not checked.
         let built = json!({ "signatures_checked": false, "files": files });
         work.build(&id, built, &from)?;
-        let mut commit = made_from(tag, repository, branches, transcripts);
+        let mut commit = made_from(tag, repository, branches, missing.as_ref(), transcripts);
         commit.from.insert(0, listing);
         work.commit(kind::RELEASE, &id, commit)?;
     }
@@ -274,11 +275,19 @@ fn made_from<'a>(
     tag: &str,
     repository: &Entity,
     branches: &[Entity],
+    unread: Option<&(String, &'a Transcript)>,
     transcripts: &'a [Transcript],
 ) -> Commit<'a> {
     let mut from = Vec::new();
     let commit = resolved(tag, transcripts, &mut from).map(|commit| {
-        let mut made = holding(&commit, repository, branches, transcripts, &mut from);
+        let mut made = holding(
+            &commit,
+            repository,
+            branches,
+            unread,
+            transcripts,
+            &mut from,
+        );
         made["tag"] = tag.into();
         made
     });
@@ -288,21 +297,31 @@ fn made_from<'a>(
 /// a commit with, for each branch read, whether its history holds it, and what
 /// is known of the other protected branches where none of those read is known to
 /// be protected and hold it, adding the readings that said so to `from`.
+/// `unread` is why a branch may be missing from those read, with the reading.
 pub(super) fn holding<'a>(
     commit: &str,
     repository: &Entity,
     branches: &[Entity],
+    unread: Option<&(String, &'a Transcript)>,
     transcripts: &'a [Transcript],
     from: &mut Vec<&'a Transcript>,
 ) -> Value {
     let compared = (COMPARISON, contains as Contains);
     let held = work::holding(commit, repository, branches, compared, transcripts, from);
     let mut made = json!({ "commit": commit, "branches": held });
+    let mut gaps = Vec::new();
+    if let Some((reason, reading)) = unread {
+        cite(from, reading);
+        gaps.push(reason.clone());
+    }
     if undecided(commit, transcripts) {
         match protecting(commit, &branches_named(&made), transcripts, from) {
             Ok(names) => made["protected_branches"] = json!(names),
-            Err(reason) => made["gap"] = reason.into(),
+            Err(reason) => gaps.push(reason),
         }
+    }
+    if !gaps.is_empty() {
+        made["gap"] = gaps.join("; ").into();
     }
     made
 }

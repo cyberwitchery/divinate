@@ -2219,6 +2219,46 @@ fn a_release_is_not_broken_while_a_protected_branch_may_be_missing() {
 }
 
 #[test]
+fn a_release_is_not_broken_while_the_branches_of_pull_requests_are_unread() {
+    let listing = format!("{API}/issues?state=all&sort=created&direction=asc&per_page=100&since=2026-01-01T00%3A00%3A00Z");
+    let later = format!("{listing}&page=2");
+    // change 8 is the only one that goes into release.
+    let pull = format!("{API}/pulls/8");
+    let unlisted = "the branches the pull requests go into could not be read";
+    let unnamed = "the branch pull request #8 goes into could not be read";
+    for (url, answer, missing) in [
+        (&listing, FAILED, unlisted),
+        (&listing, FORBIDDEN, unlisted),
+        (&later, FORBIDDEN, unlisted),
+        (&pull, FAILED, unnamed),
+        (&pull, (200, r#"{"number":8}"#), unnamed),
+    ] {
+        let read = |mut responses: BTreeMap<String, (u16, String)>| {
+            responses.insert(url.clone(), (answer.0, answer.1.to_owned()));
+            let answered = |asked: &str| {
+                let (status, mut headers, body) = common::answer(responses.get(asked), asked);
+                if url == &later && asked == listing {
+                    headers.insert("link".into(), format!("<{later}>; rel=\"next\""));
+                }
+                (status, headers, body)
+            };
+            common::collect("github:example/service", FROM, NOW, answered).0
+        };
+        let collection = read(also_protected(&[("release/9", LACKS)]));
+        let commit = commit_of_v1(&collection);
+        let gap = commit.reading.value().unwrap()["gap"].as_str().unwrap();
+        assert!(gap.contains(missing), "{gap}");
+        assert_eq!(commit.note.as_deref(), Some(gap));
+        let found = made_from(&collection);
+        assert!(matches!(&found["v1"], Outcome::CannotTell(why) if why.contains(missing)));
+        // release holds the commit of v2, and github lists it as protected.
+        assert_eq!(found["v2"], Outcome::Kept);
+        let held = read(also_protected(&[("release/9", HOLDS)]));
+        assert_eq!(made_from(&held)["v1"], Outcome::Kept);
+    }
+}
+
+#[test]
 fn a_deployment_from_a_protected_branch_no_pull_request_goes_into_is_kept() {
     let deployed = "d".repeat(40);
     let step = "process: p\nitems:\n  kind: deployment\nsteps:\n  - name: s\n    commit: on a protected branch\n";

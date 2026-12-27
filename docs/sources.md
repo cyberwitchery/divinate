@@ -213,7 +213,8 @@ read access to the repository covers most rows. these need more:
   a ruleset, and compares the ones it hasn’t yet, in the order of their names,
   until one holds the commit. it does so after everything else was read, and
   doesn’t read the settings of these branches. when the list or a comparison
-  can’t be read and none is found, the statement says so.
+  can’t be read and none is found, the statement says so. it also does when the
+  list of pull requests, or the branch one of them goes into, can’t be read.
 - **builds.** when a file’s slsa provenance v1 attestation names its run as
   `https://github.com/{owner}/{repository}/actions/runs/{id}`, with or without
   `/attempts/{attempt}`, divinate reads that run, or that attempt of it, once

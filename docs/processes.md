@@ -313,10 +313,11 @@ it on the other protected branches. the step is
 - **kept** when a protected branch holds the commit.
 - **broken** when a branch read holds the commit, every branch read was
   compared with it, and none of those that hold it is protected. on github, the
-  list of protected branches must have been read, and none of them holds the
-  commit. on gitlab, the list of what was merged in the period must have been
-  read, and when a protected branch wasn’t compared, the list of all branches
-  that hold the commit too. a protected name that no branch has changes nothing.
+  branches the pull requests of the period go into and the list of protected
+  branches must have been read, and none of the protected ones holds the commit.
+  on gitlab, the list of what was merged in the period must have been read, and
+  when a protected branch wasn’t compared, the list of all branches that hold
+  the commit too. a protected name that no branch has changes nothing.
 - **cannot tell** when neither a branch read nor a protected one is known to
   hold the commit, since it may be on a branch the collection didn’t read; when
   the commit couldn’t be read; when no protected branch is known to hold it and

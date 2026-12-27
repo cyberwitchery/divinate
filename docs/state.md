@@ -262,7 +262,8 @@ protected that are known to hold the commit. it’s only there when no protected
 one in `branches` is known to, and divinate stops at the first it finds, so
 there can be more. when the list of protected branches or a comparison with one
 couldn’t be read and none was found, the value has a `gap` with the reason
-instead, and the note repeats it.
+instead, and the note repeats it. it also has a `gap` when the list of pull
+requests, or the branch one of them goes into, couldn’t be read.
 
 on gitlab, `protected_branches` has the names of the protected branches among
 all those that hold the commit. it’s only there when divinate asked for them,
