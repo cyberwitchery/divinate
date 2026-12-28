@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use super::capture::{DEPLOYMENTS, DEPLOYMENT_STATUSES, RUN_APPROVALS};
 use super::releases::{holding, login, number, repository_name};
-use super::work::actor;
+use super::work::{actor, unread_targets};
 use crate::error::Result;
 use crate::model::{aspect, event, kind, Entity};
 use crate::source::build::{all, find, items, object_id, Span};
@@ -173,6 +173,30 @@ fn reviews<'a>(
     Ok(found)
 }
 
+/// the commit a deployment names and, for each branch read, whether its history
+/// holds that commit, with the readings that said so.
+fn commit<'a>(
+    sha: Option<&str>,
+    repository: &Entity,
+    branches: &[Entity],
+    unread: Option<&(String, &'a Transcript)>,
+    transcripts: &'a [Transcript],
+) -> Commit<'a> {
+    let mut from = Vec::new();
+    let commit = match sha {
+        Some(sha) if object_id(sha) => Ok(holding(
+            sha,
+            repository,
+            branches,
+            unread,
+            transcripts,
+            &mut from,
+        )),
+        _ => Err("github's answer names no commit it deployed".into()),
+    };
+    Commit { commit, from }
+}
+
 /// derive the deployments of one repository created in the period: what
 /// each one is, its statuses, the run that made it, that run's reviews for its
 /// environment, and whether each branch read holds the commit it deployed.
@@ -186,6 +210,7 @@ pub(super) fn derive(
         return Ok(());
     };
     let name = repository.name.trim_start_matches("github:");
+    let unread = unread_targets(transcripts);
     for deployment in in_period(listing) {
         let (Some(id), Some(environment), Some(created_at)) = (
             deployment["id"].as_u64(),
@@ -259,15 +284,10 @@ pub(super) fn derive(
                 .collect()),
             Err(reason) => Err(reason.clone()),
         };
-        let mut from = vec![listing];
-        let commit = match deployment["sha"].as_str() {
-            Some(sha) if object_id(sha) => {
-                let held = holding(sha, repository, branches, transcripts, &mut from);
-                Ok(json!({ "commit": sha, "branches": held }))
-            }
-            _ => Err("github's answer names no commit it deployed".into()),
-        };
-        work.commit(kind::DEPLOYMENT, &id, Commit { commit, from })?;
+        let sha = deployment["sha"].as_str();
+        let mut commit = commit(sha, repository, branches, unread.as_ref(), transcripts);
+        commit.from.insert(0, listing);
+        work.commit(kind::DEPLOYMENT, &id, commit)?;
         work.deployment(Deployment {
             name: format!("{} deployment {id} to {environment}", repository.name),
             id,

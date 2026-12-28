@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{Error, Result};
 use crate::parse_time;
-use crate::source::build::all;
+use crate::source::build::{all, find};
 use crate::source::reading::{self, failure, linked_page, percent_encode, Api, Reader};
 use crate::source::{Clock, Fetch, Period, Roots};
 use crate::transcript::{Termination, Transcript};
@@ -60,6 +60,8 @@ pub const RUN_APPROVALS: &str = "github/run-approvals/v1";
 pub const ANNOTATED_TAG: &str = "github/annotated-tag/v1";
 /// how one commit stands to one branch: whether the branch's history holds it.
 pub const COMPARISON: &str = "github/comparison/v1";
+/// every branch of a repository that classic protection or a ruleset protects.
+pub const PROTECTED_BRANCHES: &str = "github/protected-branches/v1";
 /// the check runs on the commit a pull request proposes.
 pub const CHECK_RUNS: &str = "github/check-runs/v1";
 /// the commit statuses on the commit a pull request proposes.
@@ -389,7 +391,7 @@ fn one_repository(
             governed(reader, &target, transcripts)?;
         }
     }
-    releases(reader, &subject, &base, &period, transcripts)?;
+    let released = releases(reader, &subject, &base, &period, transcripts)?;
     deployments(reader, &subject, &base, &period, transcripts)?;
     for (resource, path) in [
         (CODE_SCANNING, "code-scanning/alerts?state=all&per_page=100"),
@@ -400,19 +402,24 @@ fn one_repository(
     }
     // last, since a repository that deploys often has many of these.
     let deployed = super::deployments::commits(transcripts);
-    comparisons(reader, &subject, &base, deployed, transcripts)
+    comparisons(reader, &subject, &base, deployed.clone(), transcripts)?;
+    for commit in released.iter().chain(&deployed) {
+        protected_branches(reader, &subject, &base, commit, transcripts)?;
+    }
+    Ok(())
 }
 
 /// the releases of a repository, the attestations of each file attached to
 /// one published in the period, the commit each one's tag points to with
-/// whether each branch read holds it, and the runs that built the files.
+/// whether each branch read holds it, and the runs that built the files. returns
+/// those commits.
 fn releases(
     reader: &mut Reader,
     subject: &str,
     base: &str,
     period: &[(&str, &str)],
     transcripts: &mut Vec<Transcript>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     let listing = reader.read(
         RELEASES,
         subject,
@@ -460,7 +467,7 @@ fn releases(
             commits.insert(commit);
         }
     }
-    comparisons(reader, subject, base, commits, transcripts)?;
+    comparisons(reader, subject, base, commits.clone(), transcripts)?;
     for run in runs {
         let parameters = run.parameters();
         let parameters = parameters
@@ -474,7 +481,7 @@ fn releases(
             format!("{ORIGIN}{}", run.path()),
         )?);
     }
-    Ok(())
+    Ok(commits)
 }
 
 /// the deployments of a repository, the statuses of each one created in the
@@ -539,15 +546,57 @@ fn comparisons(
     }
     for commit in &commits {
         for branch in &branches {
-            transcripts.push(reader.read(
-                COMPARISON,
-                subject,
-                &[("branch", branch), ("commit", commit)],
-                format!(
-                    "{base}/compare/{}...{commit}?per_page=100",
-                    percent_encode(branch)
-                ),
-            )?);
+            transcripts.push(comparison(reader, subject, base, branch, commit)?);
+        }
+    }
+    Ok(())
+}
+
+/// one branch against one commit.
+fn comparison(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    branch: &str,
+    commit: &str,
+) -> Result<Transcript> {
+    reader.read(
+        COMPARISON,
+        subject,
+        &[("branch", branch), ("commit", commit)],
+        format!(
+            "{base}/compare/{}...{commit}?per_page=100",
+            percent_encode(branch)
+        ),
+    )
+}
+
+/// when no protected branch is known to hold a commit, the others the
+/// repository has against it, until one does. they are listed once.
+fn protected_branches(
+    reader: &mut Reader,
+    subject: &str,
+    base: &str,
+    commit: &str,
+    transcripts: &mut Vec<Transcript>,
+) -> Result<()> {
+    if !super::releases::undecided(commit, transcripts) {
+        return Ok(());
+    }
+    if find(transcripts, PROTECTED_BRANCHES).is_none() {
+        transcripts.push(reader.read(
+            PROTECTED_BRANCHES,
+            subject,
+            &[],
+            format!("{base}/branches?protected=true&per_page=100"),
+        )?);
+    }
+    for branch in super::releases::uncompared(commit, transcripts) {
+        let compared = comparison(reader, subject, base, &branch, commit)?;
+        let holds = super::releases::contains(&compared) == Ok(true);
+        transcripts.push(compared);
+        if holds {
+            break;
         }
     }
     Ok(())

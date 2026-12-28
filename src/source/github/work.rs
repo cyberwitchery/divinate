@@ -62,6 +62,27 @@ pub(super) fn base(pull: &Transcript) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// why a branch the changes of the period go into may not have been read, with
+/// the first reading that did not say.
+pub(super) fn unread_targets(transcripts: &[Transcript]) -> Option<(String, &Transcript)> {
+    let listing = find(transcripts, WORK_ITEMS)?;
+    if let Some(reason) = listing.contents.termination.gap() {
+        let reason = format!("the branches the pull requests go into could not be read: {reason}");
+        return Some((reason, listing));
+    }
+    build::all(transcripts, PULL_REQUEST).find_map(|pull| {
+        if base(pull).is_some() {
+            return None;
+        }
+        let number = pull.parameter("number")?;
+        let reason = pull.contents.termination.gap();
+        let reason = reason.unwrap_or_else(|| "github's answer names none".into());
+        let reason =
+            format!("the branch pull request #{number} goes into could not be read: {reason}");
+        Some((reason, pull))
+    })
+}
+
 /// the commit a pull request proposes, from its own transcript, when it is a
 /// git object id.
 pub(super) fn head(pull: &Transcript) -> Option<String> {

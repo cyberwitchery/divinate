@@ -41,6 +41,8 @@ directory holds:
   on gitlab the ones in the commits it makes for merged results pipelines, in
   the commits of releases, and in the newest commit each of those has in common
   with a branch
+- on github, the names of all protected branches, when no protected branch
+  divinate read is known to hold the commit of a release or deployment
 - on gitlab, the names of all branches that hold the commit of a release, when
   no protected branch divinate compared is known to
 - repository and organisation settings as the platform returned them. these

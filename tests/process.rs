@@ -213,8 +213,23 @@ fn repository(approver: u64) -> BTreeMap<String, (u16, String)> {
     responses
 }
 
+/// the branches github lists as protected.
+fn protect(responses: &mut BTreeMap<String, (u16, String)>, names: &[&str]) {
+    let branches = names
+        .iter()
+        .map(|name| format!(r#"{{"name":"{name}","protected":true}}"#))
+        .collect::<Vec<_>>();
+    responses.insert(protected_branches(), page(&branches));
+}
+
+/// where github lists them.
+fn protected_branches() -> String {
+    format!("{API}/branches?protected=true&per_page=100")
+}
+
 /// what github says happened to the default branch, and what its scanners found.
 fn updated_and_scanned(responses: &mut BTreeMap<String, (u16, String)>) {
+    protect(responses, &[]);
     responses.insert(
         format!("{API}/deployments?per_page=100"),
         (200, "[]".to_owned()),
@@ -1935,6 +1950,7 @@ fn released() -> BTreeMap<String, (u16, String)> {
         format!("{API}/branches/release/protection"),
         protection(true, true, false),
     );
+    protect(&mut responses, &["release"]);
     responses
 }
 
@@ -2072,6 +2088,240 @@ fn a_branch_with_rules_is_protected_and_one_whose_protection_is_unread_cannot_te
     history_denied(&mut responses);
     let (collection, _) = collect(&responses);
     assert_eq!(made_from(&collection)["v1"], Outcome::Kept);
+}
+
+/// how a branch compares with the commit of releases v1 and v9, which main
+/// holds and release does not.
+fn compared(branch: &str, answer: (u16, &str)) -> (String, (u16, String)) {
+    let branch = branch.replace('/', "%2F");
+    (
+        format!("{API}/compare/{branch}...{RELEASED}?per_page=100"),
+        (answer.0, answer.1.to_owned()),
+    )
+}
+
+/// what the record says of the commit of release v1.
+fn commit_of_v1(collection: &Collection) -> &divinate::model::Statement {
+    collection
+        .statement_about("github:example/service release v1", "commit")
+        .unwrap()
+}
+
+const HOLDS: (u16, &str) = (200, r#"{"status":"behind"}"#);
+const LACKS: (u16, &str) = (200, r#"{"status":"diverged"}"#);
+const FAILED: (u16, &str) = (500, r#"{"message":"Server Error"}"#);
+const FORBIDDEN: (u16, &str) = (
+    403,
+    r#"{"message":"Resource not accessible by integration"}"#,
+);
+
+/// the releases of `released`, with these protected branches no pull request of
+/// the period goes into, and how each compares with the commit of v1. none of
+/// them holds another commit.
+fn also_protected(others: &[(&str, (u16, &str))]) -> BTreeMap<String, (u16, String)> {
+    let mut responses = released();
+    let names = others.iter().map(|(name, _)| *name);
+    protect(
+        &mut responses,
+        &names.chain(["release"]).collect::<Vec<_>>(),
+    );
+    for (name, answer) in others {
+        for sha in ["b", "c"] {
+            let (url, lacks) = compared(name, LACKS);
+            responses.insert(url.replace(RELEASED, &sha.repeat(40)), lacks);
+        }
+        let (url, answer) = compared(name, *answer);
+        responses.insert(url, answer);
+    }
+    responses
+}
+
+#[test]
+fn a_protected_branch_no_pull_request_goes_into_counts() {
+    let orphan = (
+        404,
+        r#"{"message":"No common ancestor between gh-pages and x."}"#,
+    );
+    for (others, listed, answer) in [
+        (
+            &[("release/8", LACKS), ("release/9", HOLDS)][..],
+            &["release/9"][..],
+            "kept",
+        ),
+        // one that holds the commit is enough.
+        (
+            &[("a", FAILED), ("release/9", HOLDS)],
+            &["release/9"],
+            "kept",
+        ),
+        (&[("release/9", LACKS)], &[], "broken"),
+        (&[("gh-pages", orphan)], &[], "broken"),
+        (&[], &[], "broken"),
+    ] {
+        let (collection, transcripts) = collect(&also_protected(others));
+        let commit = commit_of_v1(&collection);
+        let value = commit.reading.value().unwrap();
+        assert_eq!(value["protected_branches"], serde_json::json!(listed));
+        assert_eq!(commit.note, None);
+        assert_eq!(made_from(&collection)["v1"].label(), answer, "{others:?}");
+        // they are no branches the collection has settings of.
+        assert!(!transcripts.iter().any(|transcript| {
+            transcript.contents.resource == "github/branch-rules/v1"
+                && transcript.parameter("branch").unwrap().contains('/')
+        }));
+        let state = tempfile::tempdir().unwrap();
+        record::store(state.path(), &collection, &transcripts).unwrap();
+        assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+    }
+    // the list can go on.
+    let mut responses = also_protected(&[("release/9", HOLDS)]);
+    protect(&mut responses, &["release"]);
+    let next = format!("{}&page=2", protected_branches());
+    responses.insert(
+        next.clone(),
+        page(&[r#"{"name":"release/9","protected":true}"#.to_owned()]),
+    );
+    let (collection, _) = common::collect("github:example/service", FROM, NOW, |url| {
+        let (status, mut headers, body) = common::answer(responses.get(url), url);
+        if url == protected_branches() {
+            headers.insert("link".into(), format!("<{next}>; rel=\"next\""));
+        }
+        (status, headers, body)
+    });
+    assert_eq!(made_from(&collection)["v1"], Outcome::Kept);
+}
+
+#[test]
+fn a_release_is_not_broken_while_a_protected_branch_may_be_missing() {
+    let whole = also_protected(&[("release/9", LACKS)]);
+    let odd = (200, r#"{"message":"OK"}"#);
+    let listing = protected_branches();
+    let (comparison, _) = compared("release/9", LACKS);
+    let unlisted = "the list of protected branches is not known";
+    let uncompared = "whether the protected release/9 holds the commit is not known";
+    for (url, answer, missing) in [
+        (&listing, FAILED, unlisted),
+        (&listing, FORBIDDEN, unlisted),
+        (&listing, odd, unlisted),
+        (&comparison, FAILED, uncompared),
+        (&comparison, FORBIDDEN, uncompared),
+    ] {
+        let mut responses = whole.clone();
+        responses.insert(url.clone(), (answer.0, answer.1.to_owned()));
+        let (collection, _) = collect(&responses);
+        let commit = commit_of_v1(&collection);
+        assert!(commit.note.as_ref().unwrap().contains(missing));
+        let found = made_from(&collection);
+        assert!(matches!(&found["v1"], Outcome::CannotTell(why) if why.contains(missing)));
+        // release is protected and holds the commit of v2.
+        assert_eq!(found["v2"], Outcome::Kept);
+    }
+}
+
+#[test]
+fn a_release_is_not_broken_while_the_branches_of_pull_requests_are_unread() {
+    let listing = format!("{API}/issues?state=all&sort=created&direction=asc&per_page=100&since=2026-01-01T00%3A00%3A00Z");
+    let later = format!("{listing}&page=2");
+    // change 8 is the only one that goes into release.
+    let pull = format!("{API}/pulls/8");
+    let unlisted = "the branches the pull requests go into could not be read";
+    let unnamed = "the branch pull request #8 goes into could not be read";
+    for (url, answer, missing) in [
+        (&listing, FAILED, unlisted),
+        (&listing, FORBIDDEN, unlisted),
+        (&later, FORBIDDEN, unlisted),
+        (&pull, FAILED, unnamed),
+        (&pull, (200, r#"{"number":8}"#), unnamed),
+    ] {
+        let read = |mut responses: BTreeMap<String, (u16, String)>| {
+            responses.insert(url.clone(), (answer.0, answer.1.to_owned()));
+            let answered = |asked: &str| {
+                let (status, mut headers, body) = common::answer(responses.get(asked), asked);
+                if url == &later && asked == listing {
+                    headers.insert("link".into(), format!("<{later}>; rel=\"next\""));
+                }
+                (status, headers, body)
+            };
+            common::collect("github:example/service", FROM, NOW, answered).0
+        };
+        let collection = read(also_protected(&[("release/9", LACKS)]));
+        let commit = commit_of_v1(&collection);
+        let gap = commit.reading.value().unwrap()["gap"].as_str().unwrap();
+        assert!(gap.contains(missing), "{gap}");
+        assert_eq!(commit.note.as_deref(), Some(gap));
+        let found = made_from(&collection);
+        assert!(matches!(&found["v1"], Outcome::CannotTell(why) if why.contains(missing)));
+        // release holds the commit of v2, and github lists it as protected.
+        assert_eq!(found["v2"], Outcome::Kept);
+        let held = read(also_protected(&[("release/9", HOLDS)]));
+        assert_eq!(made_from(&held)["v1"], Outcome::Kept);
+    }
+}
+
+#[test]
+fn a_deployment_from_a_protected_branch_no_pull_request_goes_into_is_kept() {
+    let deployed = "d".repeat(40);
+    let step = "process: p\nitems:\n  kind: deployment\nsteps:\n  - name: s\n    commit: on a protected branch\n";
+    for (answer, label) in [(HOLDS, "kept"), (LACKS, "broken"), (FAILED, "cannot tell")] {
+        let mut responses = also_protected(&[("release/9", LACKS)]);
+        let made = deployment(11, "production", "2026-03-10T10:00:00Z");
+        responses.insert(
+            format!("{API}/deployments?per_page=100"),
+            page(&[made.replace(RELEASED, &deployed)]),
+        );
+        let succeeded = status(1, "success", "2026-03-10T10:05:00Z", "");
+        let (url, listed) = statuses(11, &[succeeded]);
+        responses.insert(url, listed);
+        for (branch, answer) in [("main", HOLDS), ("release", LACKS), ("release/9", answer)] {
+            let (url, answer) = compared(branch, answer);
+            responses.insert(url.replace(RELEASED, &deployed), answer);
+        }
+        let (collection, _) = collect(&responses);
+        let rows = checked_with(step, &collection).rows;
+        assert_eq!(rows[0].outcomes[0].label(), label);
+    }
+}
+
+#[test]
+fn protected_branches_are_only_listed_while_the_answer_is_open() {
+    let mut responses = also_protected(&[("release/8", HOLDS), ("release/9", HOLDS)]);
+    let compared = |responses: &BTreeMap<String, (u16, String)>| {
+        let (collection, transcripts) = collect(responses);
+        assert_eq!(made_from(&collection)["v1"], Outcome::Kept);
+        let count = |resource: &str, commit: Option<&str>| {
+            let of = |reading: &&divinate::transcript::Transcript| {
+                reading.contents.resource == resource && reading.parameter("commit") == commit
+            };
+            transcripts.iter().filter(of).count()
+        };
+        (
+            count("github/protected-branches/v1", None),
+            count("github/comparison/v1", Some(RELEASED)),
+            count("github/comparison/v1", Some(&"a".repeat(40))),
+        )
+    };
+    // main and release, and then the first that holds the commit. release
+    // settles v2 on its own.
+    assert_eq!(compared(&responses), (1, 3, 2));
+    // the list names main as protected where its settings can't be read.
+    responses.insert(
+        format!("{API}/branches/main/protection"),
+        (FORBIDDEN.0, FORBIDDEN.1.to_owned()),
+    );
+    protect(&mut responses, &["main", "release"]);
+    assert_eq!(compared(&responses), (1, 2, 2));
+    // with main protected, only the releases main does not hold are open.
+    let only = page(&[format!(
+        r#"{{"id":1,"tag_name":"v1","draft":false,"prerelease":false,"published_at":"2026-03-20T10:00:00Z","author":{},"assets":[]}}"#,
+        user(2)
+    )]);
+    responses.insert(format!("{API}/releases?per_page=100"), only);
+    responses.insert(
+        format!("{API}/branches/main/protection"),
+        protection(true, true, false),
+    );
+    responses.remove(&protected_branches());
+    assert_eq!(compared(&responses), (0, 2, 0));
 }
 
 #[test]

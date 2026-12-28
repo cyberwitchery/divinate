@@ -6,11 +6,14 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::capture::{ANNOTATED_TAG, ATTESTATIONS, COMPARISON, RELEASES, TAG, WORKFLOW_RUN};
-use super::work::actor;
+use super::capture::{
+    ANNOTATED_TAG, ATTESTATIONS, COMPARISON, PROTECTED_BRANCHES, RELEASES, TAG, WORKFLOW_RUN,
+};
+use super::facts;
+use super::work::{actor, unread_targets};
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
-use crate::source::build::{all, cite, find, items, object_id, Span};
+use crate::source::build::{all, cite, find, items, list, object_id, Span};
 use crate::source::work::{self, Commit, Contains, Release, Work};
 use crate::transcript::{Termination, Transcript};
 
@@ -205,6 +208,7 @@ pub(super) fn derive(
     let Some(listing) = find(transcripts, RELEASES) else {
         return Ok(());
     };
+    let missing = unread_targets(transcripts);
     for release in published(listing) {
         let (Some(id), Some(tag), Some(published_at)) = (
             release["id"].as_u64(),
@@ -258,7 +262,7 @@ pub(super) fn derive(
         // the signatures of the attestations are not checked.
         let built = json!({ "signatures_checked": false, "files": files });
         work.build(&id, built, &from)?;
-        let mut commit = made_from(tag, repository, branches, transcripts);
+        let mut commit = made_from(tag, repository, branches, missing.as_ref(), transcripts);
         commit.from.insert(0, listing);
         work.commit(kind::RELEASE, &id, commit)?;
     }
@@ -271,27 +275,153 @@ fn made_from<'a>(
     tag: &str,
     repository: &Entity,
     branches: &[Entity],
+    unread: Option<&(String, &'a Transcript)>,
     transcripts: &'a [Transcript],
 ) -> Commit<'a> {
     let mut from = Vec::new();
     let commit = resolved(tag, transcripts, &mut from).map(|commit| {
-        let held = holding(&commit, repository, branches, transcripts, &mut from);
-        json!({ "tag": tag, "commit": commit, "branches": held })
+        let mut made = holding(
+            &commit,
+            repository,
+            branches,
+            unread,
+            transcripts,
+            &mut from,
+        );
+        made["tag"] = tag.into();
+        made
     });
     Commit { commit, from }
 }
 
-/// for each branch read, whether its history holds a commit, adding the
-/// readings that said so to `from`.
+/// a commit with, for each branch read, whether its history holds it, and what
+/// is known of the other protected branches where none of those read is known to
+/// be protected and hold it, adding the readings that said so to `from`.
+/// `unread` is why a branch may be missing from those read, with the reading.
 pub(super) fn holding<'a>(
     commit: &str,
     repository: &Entity,
     branches: &[Entity],
+    unread: Option<&(String, &'a Transcript)>,
     transcripts: &'a [Transcript],
     from: &mut Vec<&'a Transcript>,
-) -> Vec<Value> {
+) -> Value {
     let compared = (COMPARISON, contains as Contains);
-    work::holding(commit, repository, branches, compared, transcripts, from)
+    let held = work::holding(commit, repository, branches, compared, transcripts, from);
+    let mut made = json!({ "commit": commit, "branches": held });
+    let mut gaps = Vec::new();
+    if let Some((reason, reading)) = unread {
+        cite(from, reading);
+        gaps.push(reason.clone());
+    }
+    if undecided(commit, transcripts) {
+        match protecting(commit, &branches_named(&made), transcripts, from) {
+            Ok(names) => made["protected_branches"] = json!(names),
+            Err(reason) => gaps.push(reason),
+        }
+    }
+    if !gaps.is_empty() {
+        made["gap"] = gaps.join("; ").into();
+    }
+    made
+}
+
+/// the names of the branches whose settings were read, of what is known of a commit.
+fn branches_named(made: &Value) -> BTreeSet<&str> {
+    let branches = made["branches"].as_array().into_iter().flatten();
+    branches
+        .filter_map(|branch| branch["name"].as_str())
+        .collect()
+}
+
+/// each branch compared with a commit, with the comparison.
+fn compared<'a, 'c>(
+    commit: &'c str,
+    transcripts: &'a [Transcript],
+) -> impl Iterator<Item = (&'a str, &'a Transcript)> + use<'a, 'c> {
+    all(transcripts, COMPARISON)
+        .filter(move |reading| reading.parameter("commit") == Some(commit))
+        .filter_map(|reading| Some((reading.parameter("branch")?, reading)))
+}
+
+/// whether no branch whose settings were read is known to be protected and to
+/// hold a commit.
+pub(super) fn undecided(commit: &str, transcripts: &[Transcript]) -> bool {
+    !compared(commit, transcripts).any(|(branch, reading)| {
+        facts::protected(branch, transcripts) && contains(reading) == Ok(true)
+    })
+}
+
+/// the branches github lists as protected, or why they are not known.
+fn protected(transcripts: &[Transcript]) -> std::result::Result<BTreeSet<String>, String> {
+    let listing = find(transcripts, PROTECTED_BRANCHES).ok_or("it was not read")?;
+    if let Some(reason) = listing.contents.termination.gap() {
+        return Err(reason);
+    }
+    let named = |branch: &Value| {
+        let name = branch["name"].as_str()?.to_owned();
+        Some((name, branch["protected"].as_bool()?))
+    };
+    let branches = list(listing)
+        .ok()
+        .and_then(|branches| branches.iter().map(named).collect::<Option<Vec<_>>>())
+        .ok_or("github's answer is no list of branches")?;
+    let protected = branches.into_iter().filter(|(_, protected)| *protected);
+    Ok(protected.map(|(name, _)| name).collect())
+}
+
+/// the listed protected branches a commit is still to be compared with: none
+/// when one of them is known to hold it.
+pub(super) fn uncompared(commit: &str, transcripts: &[Transcript]) -> BTreeSet<String> {
+    let mut names = protected(transcripts).unwrap_or_default();
+    for (branch, reading) in compared(commit, transcripts) {
+        if names.remove(branch) && contains(reading) == Ok(true) {
+            return BTreeSet::new();
+        }
+    }
+    names
+}
+
+/// the listed protected branches known to hold a commit, or why one may be
+/// missing, adding the readings that said so to `from`. `read` names the
+/// branches whose comparison is told elsewhere.
+fn protecting<'a>(
+    commit: &str,
+    read: &BTreeSet<&str>,
+    transcripts: &'a [Transcript],
+    from: &mut Vec<&'a Transcript>,
+) -> std::result::Result<Vec<String>, String> {
+    for listing in all(transcripts, PROTECTED_BRANCHES) {
+        cite(from, listing);
+    }
+    let names = protected(transcripts)
+        .map_err(|reason| format!("the list of protected branches is not known: {reason}"))?;
+    let (mut holding, mut unknown) = (Vec::new(), Vec::new());
+    for name in names {
+        let comparison = compared(commit, transcripts).find(|(branch, _)| *branch == name);
+        let holds = comparison.map_or_else(
+            || Err("it was not compared".to_owned()),
+            |(_, reading)| {
+                cite(from, reading);
+                contains(reading)
+            },
+        );
+        match holds {
+            Ok(true) => holding.push(name),
+            Err(reason) if !read.contains(name.as_str()) => unknown.push((name, reason)),
+            _ => {}
+        }
+    }
+    match unknown.first() {
+        Some((_, reason)) if holding.is_empty() => {
+            let names = unknown.iter().map(|(name, _)| name.as_str());
+            let names = names.collect::<Vec<_>>().join(", ");
+            Err(format!(
+                "whether the protected {names} holds the commit is not known: {reason}"
+            ))
+        }
+        _ => Ok(holding),
+    }
 }
 
 /// the commit a tag points to, through its annotated tags, or why it is not known.
@@ -328,8 +458,14 @@ fn resolved<'a>(
 }
 
 /// whether a comparison of a branch with a commit says the branch's history
-/// holds the commit, or why that is not known.
-fn contains(comparison: &Transcript) -> std::result::Result<bool, String> {
+/// holds the commit, or why that is not known. github compares no histories
+/// that have nothing in common, and says so.
+pub(super) fn contains(comparison: &Transcript) -> std::result::Result<bool, String> {
+    if let Termination::NotFound { diagnostic } = &comparison.contents.termination {
+        if diagnostic.contains("No common ancestor between") {
+            return Ok(false);
+        }
+    }
     if let Some(reason) = comparison.contents.termination.gap() {
         return Err(reason);
     }
