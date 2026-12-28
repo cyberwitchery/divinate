@@ -4,11 +4,16 @@
 //!
 //! the thread shapes for a status change and a comment are what dev.azure.com
 //! returned for a public project on 2026-11-24. the vote thread follows the
-//! earlier azure devops collector. the work item bodies are written from the
-//! api's description and were not read from a live server.
+//! earlier azure devops collector. the comparisons of two commits are cut down
+//! from what it returned for public projects on 2026-12-26, and the lists of a
+//! folder from 2026-12-27. the work item bodies and the folders with modes are
+//! written from the api's description and were not read from a live server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 use divinate::facts::summary;
 use divinate::model::{aspect, event, relation};
@@ -1248,4 +1253,717 @@ fn a_policy_on_two_branches_has_its_revisions_read_once() {
     let state = tempfile::tempdir().unwrap();
     record::store(state.path(), &collection, &transcripts).unwrap();
     assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+const FILES: &str = "azure/pull-request-files/v1";
+const ONTO: &str = "2adc745e20d7a07fb7f177853d3e78a95b007aef";
+const NEWEST: &str = "044a2801dcc30386ca82435603e8d814d66b2e2a";
+
+/// the comparison of a pull request's newest commit with the one it goes onto.
+fn comparison(newest: &str, skip: usize) -> String {
+    format!("{BASE}/git/repositories/{REPOSITORY_ID}/diffs/commits?baseVersionType=commit&baseVersion={ONTO}&targetVersionType=commit&targetVersion={newest}&diffCommonCommit=true&%24top=1000&%24skip={skip}&api-version=7.1")
+}
+
+/// `project` with one value of pull request 12 set in the lists it belongs in.
+fn at_commit(name: &str, value: &Value) -> Responses {
+    let mut responses = project(3);
+    let opened = COMPLETED.replace("=completed&", "=all&");
+    for listing in [COMPLETED, &opened.replace("=closed&", "=created&")] {
+        edit(&mut responses, listing, |listing| {
+            let pull = &mut listing["value"][0];
+            pull["lastMergeSourceCommit"] = json!({ "commitId": NEWEST });
+            *pull.pointer_mut(name).unwrap() = value.clone();
+        });
+    }
+    edit(&mut responses, COMPLETED, |listing| {
+        let pulls = listing["value"].as_array_mut().unwrap();
+        pulls.retain(|pull| pull["status"] == "completed");
+    });
+    responses
+}
+
+/// the files of a repository at one commit: the mode of each, and a digit that
+/// stands for what is in it.
+type Files<'a> = &'a [(&'a str, &'a str, char)];
+
+const PLAIN: &str = "100644";
+const EXECUTABLE: &str = "100755";
+const SUBMODULE: &str = "160000";
+
+/// git's id of a folder that holds `entries`, from git itself.
+fn folder_id(entries: &BTreeMap<String, (String, String)>) -> String {
+    static GIT: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
+        let directory = tempfile::tempdir().unwrap();
+        let mut git = Command::new("git");
+        let made = git
+            .args(["init", "--quiet", "--bare"])
+            .arg(directory.path());
+        assert!(made.status().unwrap().success());
+        directory
+    });
+    let mut git = Command::new("git")
+        .arg("--git-dir")
+        .arg(GIT.path())
+        .args(["mktree", "--missing"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = git.stdin.take().unwrap();
+    for (name, (mode, id)) in entries {
+        writeln!(input, "{mode} {} {id}\t{name}", kind_of(mode)).unwrap();
+    }
+    drop(input);
+    let output = git.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn kind_of(mode: &str) -> &'static str {
+    match mode {
+        "40000" => "tree",
+        SUBMODULE => "commit",
+        _ => "blob",
+    }
+}
+
+/// everything in a repository at one commit by its path, and the answers for
+/// each of its folders: what is in it, and the same with modes.
+fn at(commit: &str, files: Files) -> (BTreeMap<String, (String, String)>, Responses) {
+    let mut folders = BTreeSet::from([String::new()]);
+    for (path, ..) in files {
+        for (end, _) in path.match_indices('/') {
+            folders.insert(path[..end].to_owned());
+        }
+    }
+    let mut all = BTreeMap::new();
+    let mut entries = files
+        .iter()
+        .map(|(path, mode, what)| {
+            let id = what.to_string().repeat(40);
+            ((*path).to_owned(), ((*mode).to_owned(), id))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut responses = Responses::new();
+    // a folder comes after the ones in it.
+    while let Some(folder) = folders.pop_last() {
+        let within = |path: &String| match path.rsplit_once('/') {
+            Some((parent, _)) => parent == folder,
+            None => folder.is_empty(),
+        };
+        let (held, others) = entries.into_iter().partition(|(path, _)| within(path));
+        entries = others;
+        let held: BTreeMap<String, (String, String)> = held;
+        let named = held.iter().map(|(path, entry)| {
+            let name = path.rsplit('/').next().unwrap();
+            (name.to_owned(), entry.clone())
+        });
+        let named = named.collect();
+        let id = folder_id(&named);
+        let path = format!("/{folder}");
+        let mut items =
+            vec![json!({"objectId": id, "gitObjectType": "tree", "path": path, "isFolder": true})];
+        for (path, (mode, id)) in &held {
+            items.push(
+                json!({"objectId": id, "gitObjectType": kind_of(mode), "path": format!("/{path}")}),
+            );
+        }
+        let items = json!({"count": items.len(), "value": items}).to_string();
+        responses.insert(listing(&path, commit), (200, items));
+        let modes = named.iter().map(|(name, (mode, id))| {
+            json!({"objectId": id, "relativePath": name, "mode": mode, "gitObjectType": kind_of(mode)})
+        });
+        let modes = json!({"objectId": id, "treeEntries": modes.collect::<Vec<_>>()});
+        responses.insert(with_modes(&id), (200, modes.to_string()));
+        all.extend(held);
+        if !folder.is_empty() {
+            entries.insert(folder, ("40000".into(), id));
+        }
+    }
+    (all, responses)
+}
+
+fn listing(folder: &str, commit: &str) -> String {
+    let folder = folder.replace('/', "%2F").replace(' ', "%20");
+    format!("{BASE}/git/repositories/{REPOSITORY_ID}/items?scopePath={folder}&recursionLevel=OneLevel&versionDescriptor.version={commit}&versionDescriptor.versionType=commit&api-version=7.1")
+}
+
+fn with_modes(id: &str) -> String {
+    format!("{BASE}/git/repositories/{REPOSITORY_ID}/trees/{id}?api-version=7.1")
+}
+
+/// what azure devops lists between two commits, and its answers for their
+/// folders. it leaves out what has the same path and the same id.
+fn between(old: (&str, Files), new: (&str, Files)) -> (Vec<Value>, Responses) {
+    let (before, mut responses) = at(old.0, old.1);
+    let (after, others) = at(new.0, new.1);
+    responses.extend(others);
+    let paths = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
+    let mut changes = Vec::new();
+    for path in paths {
+        let (mut old, new) = (before.get(path), after.get(path));
+        if old.map(|(_, id)| id) == new.map(|(_, id)| id) {
+            continue;
+        }
+        let kind = kind_of(&new.or(old).unwrap().0);
+        // a submodule that made way for a folder isn't listed.
+        old = old.filter(|(mode, _)| kind_of(mode) == kind);
+        let mut item = json!({"gitObjectType": kind, "path": format!("/{path}")});
+        if let Some((_, id)) = new {
+            item["objectId"] = id.as_str().into();
+        }
+        if let Some((_, id)) = old {
+            item["originalObjectId"] = id.as_str().into();
+        }
+        if kind == "tree" {
+            item["isFolder"] = true.into();
+        }
+        let change = match (old, new) {
+            (None, _) => "add",
+            (_, None) => "delete",
+            _ => "edit",
+        };
+        changes.push(json!({"item": item, "changeType": change}));
+    }
+    (changes, responses)
+}
+
+/// say that something was renamed, the way azure devops does.
+fn rename(changes: &mut [Value], kind: &str, from: &str, to: &str) {
+    let position = |path: &str| {
+        let mut changes = changes.iter();
+        changes.position(|change| change["item"]["path"] == path)
+    };
+    let (old, new) = (position(from).unwrap(), position(to).unwrap());
+    let id = changes[old]["item"]["originalObjectId"].clone();
+    changes[old]["changeType"] = "delete, sourceRename".into();
+    changes[new]["changeType"] = kind.into();
+    changes[new]["sourceServerItem"] = from.into();
+    changes[new]["item"]["originalObjectId"] = id;
+}
+
+/// one page of a comparison of pull request 12's commits.
+fn page(changes: &[Value], last: bool) -> (u16, String) {
+    let mut page = json!({"commonCommit": ONTO, "targetCommit": NEWEST, "changes": changes});
+    if last {
+        page["allChangesIncluded"] = true.into();
+    }
+    (200, page.to_string())
+}
+
+/// `project` with a pull request 12 that takes its files from `old` to `new`.
+fn changing(old: Files, new: Files) -> Responses {
+    let mut responses = at_commit("/lastMergeSourceCommit/commitId", &NEWEST.into());
+    let (changes, folders) = between((ONTO, old), (NEWEST, new));
+    responses.extend(folders);
+    responses.insert(comparison(NEWEST, 0), page(&changes, true));
+    responses
+}
+
+/// how many requests a collection made for what is in folders, and for the modes.
+fn folder_requests((_, transcripts): &(Collection, Vec<Transcript>)) -> [usize; 2] {
+    ["azure/folder/v1", "azure/folder-modes/v1"].map(|resource| {
+        let read = transcripts.iter();
+        let read = read.filter(|read| read.contents.resource == resource);
+        read.map(|read| read.contents.exchanges.len()).sum()
+    })
+}
+
+/// check that a stored collection can be derived again from its transcripts.
+fn verified((collection, transcripts): &(Collection, Vec<Transcript>)) {
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), collection, transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+/// the paths recorded for a pull request, and how many requests they took.
+fn files(number: u64, (collection, transcripts): &(Collection, Vec<Transcript>)) -> (Value, usize) {
+    let name = format!("azure:example/platform/service!{number}");
+    let about = collection.statement_about(&name, aspect::CHANGE).unwrap();
+    let read = transcripts
+        .iter()
+        .find(|read| read.contents.resource == FILES && read.contents.subject == name);
+    assert!(read.is_none_or(|read| about.transcripts.contains(&read.id)));
+    let paths = about.reading.value().unwrap().get("paths").unwrap();
+    (
+        paths.clone(),
+        read.map_or(0, |read| read.contents.exchanges.len()),
+    )
+}
+
+#[test]
+fn a_pull_request_has_every_kind_of_change() {
+    let old = [
+        (".idea/workspace.xml", PLAIN, 'a'),
+        ("ConnectionManagement", SUBMODULE, 'a'),
+        ("Contract/ILog.cs", PLAIN, 'b'),
+        ("Contract/Old.cs", PLAIN, 'a'),
+        ("Log.cs", PLAIN, 'c'),
+        ("README.md", PLAIN, 'a'),
+        ("external/kept.txt", PLAIN, 'a'),
+        ("external/mavlink", SUBMODULE, 'a'),
+        ("src/main.rs", PLAIN, 'a'),
+    ];
+    let new = [
+        ("ConnectionManagement", SUBMODULE, 'd'),
+        ("Insights/Contract/ILog.cs", PLAIN, 'b'),
+        ("Insights/Log/Log.cs", PLAIN, 'd'),
+        ("README.md", PLAIN, 'd'),
+        ("external/kept.txt", PLAIN, 'a'),
+        ("src/a b/c.rs", PLAIN, 'd'),
+        ("src/main.rs", PLAIN, 'a'),
+    ];
+    let mut responses = changing(&old, &new);
+    let (mut changes, _) = between((ONTO, &old), (NEWEST, &new));
+    let folder = "/Insights/Contract";
+    rename(&mut changes, "edit, rename", "/Contract", folder);
+    let file = "/Insights/Contract/ILog.cs";
+    rename(&mut changes, "rename", "/Contract/ILog.cs", file);
+    rename(
+        &mut changes,
+        "edit, rename",
+        "/Log.cs",
+        "/Insights/Log/Log.cs",
+    );
+    responses.insert(comparison(NEWEST, 0), page(&changes, true));
+    let read = collect(&responses);
+    let named = json!([
+        ".idea/workspace.xml",
+        "ConnectionManagement",
+        "Contract/ILog.cs",
+        "Contract/Old.cs",
+        "Insights/Contract/ILog.cs",
+        "Insights/Log/Log.cs",
+        "Log.cs",
+        "README.md",
+        "external/mavlink",
+        "src/a b/c.rs",
+    ]);
+    assert_eq!(files(12, &read), (named, 1));
+    verified(&read);
+}
+
+#[test]
+fn a_pull_request_has_the_files_of_a_comparison_that_was_read_to_the_end() {
+    let old = [("a", PLAIN, 'a'), ("b", PLAIN, 'a'), ("src/c", PLAIN, 'a')];
+    let new = [("a", PLAIN, 'b'), ("b", PLAIN, 'b'), ("src/c", PLAIN, 'b')];
+    // the two files, the folder, and the file in it.
+    let (changes, folders) = between((ONTO, &old), (NEWEST, &new));
+    let whole = page(&changes, true).1;
+    let some = || page(&changes[..2], false);
+    let unchanged = page(&[], true).1.replace(ONTO, NEWEST);
+    let unlisted = || (200, whole.replace("changes", "files"));
+    let bare = json!({"item": {"path": "/bin", "isFolder": true, "gitObjectType": "tree", "objectId": NEWEST}, "changeType": "add"});
+    let bare = [changes.clone(), vec![bare]].concat();
+    let named = || json!(["a", "b", "src/c"]);
+    for (case, pages, expected) in [
+        ("one page", vec![(200, whole.clone())], named()),
+        (
+            "no commit of its own",
+            vec![(200, unchanged.clone())],
+            json!([]),
+        ),
+        (
+            "a list that names no commits",
+            vec![(200, whole.replace("Commit", ""))],
+            Value::Null,
+        ),
+        (
+            "a list that names something else",
+            vec![(200, whole.replace(ONTO, "main"))],
+            Value::Null,
+        ),
+        (
+            "two pages",
+            vec![some(), page(&changes[2..], true)],
+            named(),
+        ),
+        (
+            "two pages of different commits",
+            vec![
+                some(),
+                (200, page(&changes[2..], true).1.replace(ONTO, NEWEST)),
+            ],
+            Value::Null,
+        ),
+        (
+            "a new folder with nothing in it",
+            vec![page(&bare, true)],
+            Value::Null,
+        ),
+        (
+            "a folder without its old id",
+            vec![(200, whole.replace("originalObjectId", "id"))],
+            Value::Null,
+        ),
+        ("refused", vec![refused()], Value::Null),
+        (
+            "a list with the status of a sign-in page",
+            vec![(203, whole.clone())],
+            Value::Null,
+        ),
+        (
+            "the second page refused",
+            vec![some(), refused()],
+            Value::Null,
+        ),
+        (
+            "no page that says it is the last",
+            vec![some(), page(&[], false)],
+            Value::Null,
+        ),
+        ("no list", vec![unlisted()], Value::Null),
+        (
+            "no list on the last page",
+            vec![some(), unlisted()],
+            Value::Null,
+        ),
+        (
+            "a file without a path",
+            vec![(200, whole.replacen("path", "name", 1))],
+            Value::Null,
+        ),
+    ] {
+        let mut responses = at_commit("/lastMergeSourceCommit/commitId", &NEWEST.into());
+        responses.extend(folders.clone());
+        let requests = pages.len();
+        for (skip, page) in [0, 2].into_iter().zip(pages) {
+            responses.insert(comparison(NEWEST, skip), page);
+        }
+        let read = files(12, &collect(&responses));
+        assert_eq!(read, (expected, requests), "{case}");
+    }
+}
+
+#[test]
+fn a_file_of_which_only_the_mode_changed_is_found() {
+    // what the pull request does besides, and what it changes in all.
+    let script = |mode| ("deploy/run.sh", mode, 'a');
+    let guide = |what| ("deploy/README.md", PLAIN, what);
+    let below = |what| ("deploy/eu/hosts", PLAIN, what);
+    let vendored = |what| ("deploy/vendor", SUBMODULE, what);
+    let top = |mode| ("run.sh", mode, 'a');
+    let (off, on) = (PLAIN, EXECUTABLE);
+    let cases: [(&str, Files, Files, Value); 11] = [
+        (
+            "beside another edit",
+            &[script(off), guide('a')],
+            &[script(on), guide('b')],
+            json!(["deploy/README.md", "deploy/run.sh"]),
+        ),
+        (
+            "not executable any more",
+            &[script(on), guide('a')],
+            &[script(off), guide('b')],
+            json!(["deploy/README.md", "deploy/run.sh"]),
+        ),
+        (
+            "beside an edit in a folder below",
+            &[script(off), below('a')],
+            &[script(on), below('b')],
+            json!(["deploy/eu/hosts", "deploy/run.sh"]),
+        ),
+        (
+            "at the top",
+            &[top(off), guide('a')],
+            &[top(on), guide('b')],
+            json!(["deploy/README.md", "run.sh"]),
+        ),
+        (
+            "alone",
+            &[script(off)],
+            &[script(on)],
+            json!(["deploy/run.sh"]),
+        ),
+        (
+            "alone at the top",
+            &[top(off)],
+            &[top(on)],
+            json!(["run.sh"]),
+        ),
+        (
+            "beside a submodule",
+            &[script(off), vendored('a')],
+            &[script(on), vendored('b')],
+            json!(["deploy/run.sh", "deploy/vendor"]),
+        ),
+        (
+            "beside a renamed folder",
+            &[script(off), ("deploy/old/a", PLAIN, 'c')],
+            &[script(on), ("deploy/new/a", PLAIN, 'c')],
+            json!(["deploy/new/a", "deploy/old/a", "deploy/run.sh"]),
+        ),
+        (
+            "beside a submodule that made way for a folder",
+            &[script(off), ("deploy/eu", SUBMODULE, 'c')],
+            &[script(on), below('b')],
+            json!(["deploy/eu", "deploy/eu/hosts", "deploy/run.sh"]),
+        ),
+        (
+            "beside other executable files",
+            &[script(off), ("deploy/a", on, 'a'), ("deploy/b", on, 'a')],
+            &[script(on), ("deploy/a", on, 'b'), ("deploy/b", on, 'a')],
+            json!(["deploy/a", "deploy/run.sh"]),
+        ),
+        (
+            "nothing, as the commits undo each other",
+            &[script(off)],
+            &[script(off)],
+            json!([]),
+        ),
+    ];
+    let definition = load("process: p\nitems:\n  kind: change\n  when: merged\n  paths: '**/run.sh'\nsteps:\n  - name: reviewed\n    event: approval\n    before: merge\n");
+    for (case, old, new, expected) in cases {
+        let mut responses = changing(old, new);
+        let (mut changes, _) = between((ONTO, old), (NEWEST, new));
+        let mut listed = changes.iter().map(|change| &change["item"]["path"]);
+        assert!(listed.all(|path| !path.as_str().unwrap().ends_with("run.sh")));
+        if case == "beside a renamed folder" {
+            rename(&mut changes, "rename", "/deploy/old", "/deploy/new");
+            rename(&mut changes, "rename", "/deploy/old/a", "/deploy/new/a");
+            responses.insert(comparison(NEWEST, 0), page(&changes, true));
+        }
+        let read = collect(&responses);
+        let found = expected != json!([]);
+        assert_eq!(files(12, &read), (expected, 1), "{case}");
+        let report = process::check(&definition, &read.0, &[]).unwrap();
+        let outcomes = report.rows.into_iter().flat_map(|row| row.outcomes);
+        let kept = found.then_some(Outcome::Kept);
+        assert_eq!(outcomes.collect::<Vec<_>>(), Vec::from_iter(kept), "{case}");
+        verified(&read);
+    }
+}
+
+#[test]
+fn a_folder_that_one_pull_request_showed_is_not_read_for_the_next() {
+    let run = |mode| ("deploy/run.sh", mode, 'a');
+    let guide = |what| ("deploy/README.md", PLAIN, what);
+    let first = [run(PLAIN), guide('a')];
+    let second = [run(PLAIN), guide('b')];
+    let third = [run(EXECUTABLE), guide('c')];
+    let mut responses = changing(&first, &second);
+    let newest = "13".repeat(20);
+    into_release(&mut responses, 13, refused());
+    edit(&mut responses, COMPLETED, |listing| {
+        let pull = &mut listing["value"][1];
+        pull["lastMergeTargetCommit"]["commitId"] = NEWEST.into();
+        pull["lastMergeSourceCommit"]["commitId"] = newest.as_str().into();
+    });
+    let (changes, folders) = between((NEWEST, &second), (&newest, &third));
+    responses.extend(folders);
+    let compared = page(&changes, true).1.replace(NEWEST, &newest);
+    let url = comparison(&newest, 0).replace(ONTO, NEWEST);
+    responses.insert(url, (200, compared.replace(ONTO, NEWEST)));
+    let read = collect(&responses);
+    assert_eq!(files(12, &read), (json!(["deploy/README.md"]), 1));
+    let both = json!(["deploy/README.md", "deploy/run.sh"]);
+    assert_eq!(files(13, &read), (both, 1));
+    // the top of each of the three commits, and the folder once.
+    assert_eq!(folder_requests(&read), [4, 0]);
+    // what the second says also comes from what was read for the first.
+    let name = "azure:example/platform/service!13";
+    let about = read.0.statement_about(name, aspect::CHANGE).unwrap();
+    let folder = read.1.iter().find(|read| {
+        let folder = read.contents.parameters.get("folder");
+        folder.is_some_and(|folder| folder == "/deploy")
+    });
+    assert!(about.transcripts.contains(&folder.unwrap().id));
+    verified(&read);
+}
+
+#[test]
+fn the_modes_are_not_asked_for_again_after_azure_devops_refused_them() {
+    // git wrote this mode long ago, and a list without modes doesn't tell.
+    let both = |what| [("a/b", "100664", what), ("c/d", "100664", what)];
+    let mut responses = changing(&both('a'), &both('b'));
+    for (url, answer) in &mut responses {
+        if url.contains("/trees/") {
+            *answer = (401, r#"{"message":"TF400813"}"#.into());
+        }
+    }
+    let read = collect(&responses);
+    assert_eq!(files(12, &read), (Value::Null, 1));
+    // the top of both commits and the two folders, and one try at the modes.
+    assert_eq!(folder_requests(&read), [4, 1]);
+}
+
+#[test]
+fn files_are_unknown_when_a_folder_is() {
+    // git wrote this mode long ago, and a list without modes doesn't tell.
+    const OLD: &str = "100664";
+    let guide = |what| ("deploy/README.md", PLAIN, what);
+    let common = [
+        ("deploy/a", OLD, 'a'),
+        ("deploy/run.sh", PLAIN, 'a'),
+        guide('a'),
+    ];
+    let newest = [
+        ("deploy/a", OLD, 'a'),
+        ("deploy/run.sh", EXECUTABLE, 'a'),
+        guide('b'),
+    ];
+    let ids = [(ONTO, &common), (NEWEST, &newest)].map(|(commit, files)| {
+        let (all, _) = at(commit, files);
+        all["deploy"].1.clone()
+    });
+    let [old, new] = ids.each_ref().map(|id| with_modes(id));
+    let (top, folder) = (listing("/", NEWEST), listing("/deploy", NEWEST));
+    let whole = || json!(["deploy/README.md", "deploy/run.sh"]);
+    let nonsense = || (200, r#"{"value":[]}"#.to_owned());
+    let unauthorized = || (401, r#"{"message":"TF400813"}"#.to_owned());
+    let swapped = changing(&common, &newest)[&old].clone();
+    for (case, answers, expected, requests) in [
+        ("nothing refused", vec![], whole(), [3, 1]),
+        (
+            "the top refused",
+            vec![(&top, refused())],
+            Value::Null,
+            [3, 1],
+        ),
+        (
+            "the folder refused",
+            vec![(&folder, refused())],
+            Value::Null,
+            [3, 0],
+        ),
+        (
+            "an empty list",
+            vec![(&folder, nonsense())],
+            Value::Null,
+            [3, 0],
+        ),
+        (
+            "the modes refused",
+            vec![(&new, unauthorized())],
+            Value::Null,
+            [3, 1],
+        ),
+        ("no modes", vec![(&new, nonsense())], Value::Null, [3, 1]),
+        (
+            "the modes of another folder",
+            vec![(&new, swapped)],
+            Value::Null,
+            [3, 1],
+        ),
+    ] {
+        let mut responses = changing(&common, &newest);
+        for (url, answer) in answers {
+            assert!(responses.insert(url.clone(), answer).is_some());
+        }
+        let read = collect(&responses);
+        assert_eq!(files(12, &read), (expected, 1), "{case}");
+        assert_eq!(folder_requests(&read), requests, "{case}");
+        verified(&read);
+    }
+}
+
+#[test]
+fn files_are_only_asked_for_between_two_commits_and_when_they_are_wanted() {
+    let newest = "/lastMergeSourceCommit/commitId";
+    let onto = "/lastMergeTargetCommit/commitId";
+    for (case, name, value, wanted, expected) in [
+        ("both", newest, NEWEST.into(), true, (json!(["a"]), 1)),
+        ("open", "/status", "active".into(), true, (json!(["a"]), 1)),
+        ("--no-files", newest, NEWEST.into(), false, (Value::Null, 0)),
+        ("no newest", newest, Value::Null, true, (Value::Null, 0)),
+        ("no target", onto, Value::Null, true, (Value::Null, 0)),
+        ("a branch", newest, "main".into(), true, (Value::Null, 0)),
+        ("a url", onto, "../x?y=".into(), true, (Value::Null, 0)),
+    ] {
+        let mut responses = at_commit(name, &value);
+        let (changes, folders) = between((ONTO, &[]), (NEWEST, &[("a", PLAIN, 'a')]));
+        responses.insert(comparison(NEWEST, 0), page(&changes, true));
+        responses.extend(folders);
+        let read = common::collect_with("azure:example/platform", START, NOW, wanted, |url| {
+            common::answer(responses.get(url), url)
+        });
+        let folders = if expected.1 == 0 { 0 } else { 2 };
+        assert_eq!(files(12, &read), expected, "{case}");
+        assert_eq!(folder_requests(&read), [folders, 0], "{case}");
+    }
+}
+
+#[test]
+fn a_definition_with_paths_picks_the_pull_requests_that_change_them() {
+    let mut responses = changing(&[], &[("src/auth/login.rs", PLAIN, 'a')]);
+    let guide = [("docs/src/auth/a.md", PLAIN, 'a')];
+    for number in [13, 14] {
+        let newest = number.to_string().repeat(20);
+        into_release(&mut responses, number, refused());
+        edit(&mut responses, COMPLETED, |listing| {
+            let pull = listing["value"].as_array_mut().unwrap().last_mut();
+            pull.unwrap()["lastMergeSourceCommit"]["commitId"] = newest.as_str().into();
+        });
+        let (changes, folders) = between((ONTO, &[]), (&newest, &guide));
+        responses.extend(folders);
+        let (status, body) = page(&changes, true);
+        let answer = (status, body.replace(NEWEST, &newest));
+        let answer = if number == 13 { answer } else { refused() };
+        responses.insert(comparison(&newest, 0), answer);
+    }
+    let (collection, transcripts) = collect(&responses);
+    let definition = load("process: p\nitems:\n  kind: change\n  when: merged\n  paths: src/auth/**\nsteps:\n  - name: reviewed\n    event: approval\n    before: merge\n");
+    let report = process::check(&definition, &collection, &[]).unwrap();
+    let rows = report
+        .rows
+        .iter()
+        .map(|row| (row.item.as_str(), row.outcomes.clone()))
+        .collect::<Vec<_>>();
+    let unread = "azure:example/platform/service!14";
+    let reason = format!("not all files {unread} touches were read");
+    assert_eq!(
+        rows,
+        [
+            ("azure:example/platform/service!12", vec![Outcome::Kept]),
+            (unread, vec![Outcome::CannotTell(reason)]),
+        ]
+    );
+    let state = tempfile::tempdir().unwrap();
+    record::store(state.path(), &collection, &transcripts).unwrap();
+    assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+}
+
+#[test]
+fn files_are_unknown_when_the_two_lists_name_different_commits() {
+    let opened = COMPLETED.replace("=completed&", "=all&");
+    let opened = opened.replace("=closed&", "=created&");
+    let newest = "/value/0/lastMergeSourceCommit/commitId";
+    let onto = "/value/0/lastMergeTargetCommit/commitId";
+    let definition = load("process: p\nitems:\n  kind: change\n  when: merged\n  paths: src/**\nsteps:\n  - name: reviewed\n    event: approval\n    before: merge\n");
+    let later = || Value::from("b".repeat(40));
+    let none = || json!([]);
+    let unread = "not all files azure:example/platform/service!12 touches were read";
+    let unread = || (Value::Null, vec![Outcome::CannotTell(unread.into())]);
+    let read = || (json!(["README.md"]), vec![]);
+    for (case, list, name, value, expected) in [
+        ("the same", COMPLETED, newest, NEWEST.into(), read()),
+        ("a push", COMPLETED, newest, later(), unread()),
+        ("a new target", COMPLETED, onto, later(), unread()),
+        ("no newest", COMPLETED, newest, Value::Null, unread()),
+        ("only opened", COMPLETED, "/value", none(), read()),
+        ("only completed", &opened, "/value", none(), read()),
+    ] {
+        let mut responses = at_commit("/lastMergeSourceCommit/commitId", &NEWEST.into());
+        // it was completed after the first of the two was read.
+        edit(&mut responses, &opened, |listing| {
+            listing["value"][0]["status"] = "active".into();
+        });
+        edit(&mut responses, list, |listing| {
+            *listing.pointer_mut(name).unwrap() = value;
+        });
+        let guide = |what| [("README.md", PLAIN, what)];
+        let (changes, folders) = between((ONTO, &guide('a')), (NEWEST, &guide('b')));
+        responses.insert(comparison(NEWEST, 0), page(&changes, true));
+        responses.extend(folders);
+        let read = collect(&responses);
+        let (paths, requests) = files(12, &read);
+        let (collection, transcripts) = read;
+        let report = process::check(&definition, &collection, &[]).unwrap();
+        let outcomes = report.rows.into_iter().flat_map(|row| row.outcomes);
+        assert_eq!((paths, outcomes.collect::<Vec<_>>()), expected, "{case}");
+        assert_eq!(requests, 1, "{case}");
+        let state = tempfile::tempdir().unwrap();
+        record::store(state.path(), &collection, &transcripts).unwrap();
+        assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
+    }
 }

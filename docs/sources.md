@@ -125,7 +125,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | updates that bypassed a branch’s rules | rule suites | not read | the completion of each pull request |
 | whether an account is a person’s or a bot’s | the account’s type | the account’s `bot` flag, where a response has it | not read |
 | which change fixes a ticket | closing keyword in the description | the closing reference gitlab keeps | the pull request link on the work item |
-| changed files | the pull request’s file list | the merge request’s diffs | not read |
+| changed files | the pull request’s file list | the merge request’s diffs | the comparison of the pull request’s newest commit with its target |
 | releases | releases and their assets | releases and their asset links | not read |
 | attestations of attached files | artifact attestations | not read | not read |
 | the commit a release was made from | the release’s tag, and a comparison with each branch read | not read | not read |
@@ -353,6 +353,28 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   “waiting for author” and “rejected” are `changes requested`. a vote that was
   reset to zero is recorded as `approval withdrawn`, and a push to a pull request
   as a `commit`.
+- **changed files.** divinate has azure devops compare the newest commit of a pull
+  request with the commit of its target branch that it goes onto, from where the
+  two parted. that takes one request per thousand files and folders, so usually
+  one per pull request. the answer has their names and no contents. a renamed
+  file counts under both of its names. an open pull request has the files it
+  changed when azure devops last tried to merge it, which can leave out a recent
+  push. when azure devops doesn’t name both commits, or the list isn’t complete,
+  a rule with `paths` answers `cannot tell`. divinate reads the opened pull
+  requests first and the completed ones after that. when one is in both lists
+  with different commits, it changed in between, and is `cannot tell`, too.
+- **changed modes.** azure devops’ comparison leaves out a file when only its mode
+  changed, such as a script that was made executable. it does list the folders
+  above that file, with git’s id of each before and after. so divinate also reads
+  what is in the top folder and in each listed folder that was there before. those
+  lists don’t have modes either, but git makes a folder’s id from the names, ids,
+  and modes of what’s in it, so divinate tries which files have to be executable
+  to get that id. when a folder has too many executable files for that, it asks
+  for the modes, which azure devops only shows with a token. when a folder can’t
+  be read or its modes stay unknown, a rule with `paths` answers `cannot tell`.
+  what one pull request showed of a folder isn’t read again for the next. on nine
+  public projects with 293 pull requests, this took two more requests for half of
+  the pull requests, 4.7 on average, and 268 for the largest one.
 - **people and bots.** azure devops doesn’t say whether an account is a
   person’s, so a step with `by: another person` is never `kept` there. it’s
   `cannot tell` when someone other than the author approved, and otherwise the

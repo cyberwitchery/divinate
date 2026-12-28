@@ -8,16 +8,17 @@ use time::UtcOffset;
 
 use super::capture::REPOSITORIES;
 use super::capture::{
-    COMPLETED, EVALUATIONS, PULL_REQUESTS, PUSHES, THREADS, WORK_ITEM_LINKS, WORK_ITEM_REVISIONS,
-    WORK_ITEM_STATES,
+    COMPLETED, EVALUATIONS, FILES, FOLDERS, FOLDER_MODES, PULL_REQUESTS, PUSHES, THREADS,
+    WORK_ITEM_LINKS, WORK_ITEM_REVISIONS, WORK_ITEM_STATES,
 };
 use super::facts::{is_uuid, values};
 use super::facts::{listed, BUILD_VALIDATION};
+use super::folders::{compared, Folders};
 use super::HOST;
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
 use crate::parse_time;
-use crate::source::build::{all, find, Span};
+use crate::source::build::{all, find, object_id, Span};
 use crate::source::work::{Actor, Details, Happened, Item, Reference, Target, Work};
 use crate::transcript::Transcript;
 
@@ -28,6 +29,8 @@ pub(super) struct Pull {
     pub repository_name: String,
     /// the branch it goes into.
     pub target: Option<String>,
+    /// the commit it goes onto, and its own newest one.
+    pub commits: Option<(String, String)>,
 }
 
 /// the pull requests a listing names whose `field` time is in its period. one whose
@@ -46,6 +49,7 @@ pub(super) fn pull_requests(listing: &Transcript, field: &str) -> Vec<Pull> {
                     .to_owned(),
                 repository_name: repository["name"].as_str()?.to_owned(),
                 target: target_branch(pull),
+                commits: commits(pull),
             })
         })
         .collect()
@@ -58,6 +62,26 @@ fn target_branch(pull: &Value) -> Option<String> {
             .strip_prefix("refs/heads/")?
             .to_owned(),
     )
+}
+
+/// the commit a pull request goes onto and its own newest one, when both are
+/// git object ids.
+fn commits(pull: &Value) -> Option<(String, String)> {
+    let commit = |name: &str| {
+        let id = pull[name]["commitId"].as_str()?;
+        object_id(id).then(|| id.to_owned())
+    };
+    commit("lastMergeTargetCommit").zip(commit("lastMergeSourceCommit"))
+}
+
+/// count a pull request of the opened ones as merged, too, now that `completed`
+/// lists it. when that names other commits, it changed between the two readings,
+/// and neither list says for sure which commits it is between.
+fn also_completed(pull: &mut Value, populations: &mut Vec<&'static str>, completed: &Value) {
+    populations.push(aspect::MERGED_CHANGES);
+    if commits(pull) != commits(completed) {
+        pull["lastMergeSourceCommit"] = Value::Null;
+    }
 }
 
 /// the id of the branch a pull request goes into.
@@ -172,6 +196,7 @@ pub(super) fn derive(
             .collect::<BTreeMap<_, _>>()
     };
     let (threads, evaluations) = (about(THREADS), about(EVALUATIONS));
+    let mut paths = paths(transcripts);
     // the default branch of each repository, by the repository's id.
     let defaults = all(transcripts, REPOSITORIES)
         .flat_map(listed)
@@ -192,7 +217,7 @@ pub(super) fn derive(
                 .iter_mut()
                 .find(|(known, ..)| known["pullRequestId"] == pull["pullRequestId"]);
             match known {
-                Some((_, populations, _)) => populations.push(aspect::MERGED_CHANGES),
+                Some((known, populations, _)) => also_completed(known, populations, &pull),
                 None => listed.push((pull, vec![aspect::MERGED_CHANGES], listing)),
             }
         }
@@ -210,6 +235,7 @@ pub(super) fn derive(
             threads.get(name.as_str()).copied(),
             evaluations.get(name.as_str()).copied(),
         );
+        let (files, files_from) = paths_of(&pull, paths.remove(name.as_str()));
         let status = pull["status"].as_str();
         let closed_at = match status {
             Some("completed" | "abandoned") => moment_value(&pull["closedDate"]),
@@ -253,8 +279,8 @@ pub(super) fn derive(
                 )
             }),
             description: pull["description"].clone(),
-            files: None,
-            files_from: None,
+            files: Some(files),
+            files_from,
         };
         work.item(item, &populations, listing, details)?;
     }
@@ -265,6 +291,44 @@ pub(super) fn derive(
         work.population(kind::CHANGE, aspect::MERGED_CHANGES, &[listing])?;
     }
     work_items(project, project_id, repositories, transcripts, work)
+}
+
+/// the paths of the files a pull request changes, or why they aren't known, and
+/// the ids of the transcripts that say so.
+type Paths = (std::result::Result<Vec<String>, String>, Vec<String>);
+
+/// what was read about the files of one pull request, unless it's not known
+/// which commits it is between.
+fn paths_of(pull: &Value, read: Option<Paths>) -> Paths {
+    let Some((paths, from)) = read else {
+        return (Err("its files were not read".into()), Vec::new());
+    };
+    let known = commits(pull).ok_or("azure devops did not say which commits it is between");
+    (known.map_err(str::to_owned).and(paths), from)
+}
+
+/// the paths of the files each pull request changes, by its name. a renamed
+/// file has an entry for each of its names.
+fn paths(transcripts: &[Transcript]) -> BTreeMap<&str, Paths> {
+    let mut folders = Folders::default();
+    for read in transcripts {
+        if [FOLDERS, FOLDER_MODES].contains(&read.contents.resource.as_str()) {
+            folders.learn(read);
+        }
+    }
+    all(transcripts, FILES)
+        .map(|files| {
+            let paths = compared(files).and_then(|compared| {
+                let read = folders.files(&compared);
+                read.map_err(|_| "what is in one of its folders is not known".to_owned())
+            });
+            let paths = match paths {
+                Ok((paths, from)) => (Ok(Vec::from_iter(paths)), Vec::from_iter(from)),
+                Err(reason) => (Err(reason), vec![files.id.clone()]),
+            };
+            (files.contents.subject.as_str(), paths)
+        })
+        .collect()
 }
 
 /// the work items opened in the period, and what happened to each.
@@ -748,7 +812,7 @@ impl<'a> Read<'a> {
             target: None,
             description: field(&latest, "System.Description"),
             files: None,
-            files_from: None,
+            files_from: Vec::new(),
         };
         let references = match (&complete, self.links.get(&id)) {
             (Ok(()), Some((_, relations))) => relations

@@ -243,7 +243,7 @@ pub(super) fn derive(
         let item = Item {
             description: item["description"].clone(),
             files: change.then(|| paths(diffs)),
-            files_from: diffs.map(|diffs| diffs.id.clone()),
+            files_from: diffs.iter().map(|diffs| diffs.id.clone()).collect(),
             kind: of,
             native_kind: if change { "merge request" } else { "issue" }.into(),
             id: id.to_string(),

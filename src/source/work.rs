@@ -53,10 +53,10 @@ pub(crate) struct Item {
     /// the text its author gave it, or null where the source has none.
     pub description: Value,
     /// for a change, the paths of the files it touches, or why they could
-    /// not be read. `None` where they are not read at all.
+    /// not be read. `None` for anything else.
     pub files: Option<std::result::Result<Vec<String>, String>>,
-    /// the reading the files came from, when there was one.
-    pub files_from: Option<String>,
+    /// the readings the files came from.
+    pub files_from: Vec<String>,
 }
 
 /// a release, as its source listed it.

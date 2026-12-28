@@ -145,10 +145,11 @@ each of them has two statements of its own. one has the aspect `ticket`,
 ```
 
 `paths` are the files a pull request touches (the example leaves some out).
-it is `null` when divinate couldn’t read them or was told not to, and it isn’t
-there on azure devops, where they aren’t read. a ticket has the same fields
-except `paths` and the two about the target branch, and a `description` is left
-out when there is none. a finding’s label is its severity.
+it is `null` when divinate couldn’t read them or was told not to. on azure
+devops, `transcripts` also has the lists of the folders the files are in. some of
+them can be from an earlier pull request that showed the same folder. a ticket has
+the same fields except `paths` and the two about the target branch, and a
+`description` is left out when there is none. a finding’s label is its severity.
 
 the other statement has the aspect `events` and lists the events that happened
 to it. when a part of them couldn’t be read (say the ci results, while the

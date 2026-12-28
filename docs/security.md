@@ -31,7 +31,9 @@ directory holds:
 - titles and descriptions of tickets and pull requests
 - comments and review threads
 - on github and gitlab, the diff of every pull request in the period, which means
-  parts of your source code. `divinate collect --no-files` leaves these out
+  parts of your source code. on azure devops, only the names of the files it
+  changes and of everything else in their folders and in the top folder.
+  `divinate collect --no-files` leaves these out
 - on github, the diff between a branch and the commit of a release or deployment
   that isn’t on that branch. `--no-files` doesn’t leave this one out
 - account names, which are email addresses on azure devops

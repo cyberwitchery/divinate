@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use super::folders::{compared, Folders, Wanted};
 use crate::error::{Error, Result};
 use crate::source::build::all;
 use crate::source::reading::{self, diagnostic, failure, percent_encode, Api, Reader};
@@ -19,7 +20,9 @@ static API: Api = Api {
 /// the resource azure's own sign-in issues tokens for azure devops under.
 const TOKEN_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 /// how many items a list page is asked for.
-const PAGE: u64 = 100;
+const PAGE: usize = 100;
+/// how many files and folders one page of a comparison is asked for.
+const COMPARED: usize = 1000;
 /// how many work items one reading of links asks for; the source allows 200.
 const BATCH: usize = 200;
 
@@ -39,6 +42,12 @@ pub const POLICY_REVISIONS: &str = "azure/policy-revisions/v1";
 pub const PULL_REQUESTS: &str = "azure/pull-requests/v1";
 /// the comment, vote, and status threads of one pull request.
 pub const THREADS: &str = "azure/pull-request-threads/v1";
+/// the names of the files one pull request changes.
+pub const FILES: &str = "azure/pull-request-files/v1";
+/// what one folder holds at one commit.
+pub const FOLDERS: &str = "azure/folder/v1";
+/// what one folder holds, with modes, by git's id of the folder.
+pub const FOLDER_MODES: &str = "azure/folder-modes/v1";
 /// the pull requests of one project completed in a period.
 pub const COMPLETED: &str = "azure/completed-pull-requests/v1";
 /// how each policy judged one pull request.
@@ -307,6 +316,7 @@ fn changes(
     transcripts.extend([opened, completed]);
     // the policies of every other branch a pull request of the period goes into.
     let mut targets = BTreeSet::new();
+    let mut known = Folders::default();
     for pull in pulls {
         targets.extend(pull.target.clone().map(|target| {
             (
@@ -336,6 +346,22 @@ fn changes(
         ] {
             transcripts.push(reader.read(resource, &about, &[("number", &number)], url)?);
         }
+        if let Some((onto, newest)) = pull.commits.filter(|_| period.files) {
+            let files = reader.read(
+                FILES,
+                &about,
+                &[("number", &number)],
+                format!(
+                    "{base}/git/repositories/{}/diffs/commits?baseVersionType=commit&baseVersion={onto}&targetVersionType=commit&targetVersion={newest}&diffCommonCommit=true&%24top={COMPARED}&%24skip=0&api-version=7.1",
+                    pull.repository_id
+                ),
+            )?;
+            let repository = format!("{subject}/{}", pull.repository_name);
+            let base = format!("{base}/git/repositories/{}", pull.repository_id);
+            let read = folders(reader, &base, &repository, &files, &mut known)?;
+            transcripts.push(files);
+            transcripts.extend(read);
+        }
     }
     for (name, id, target) in targets {
         let default = repositories
@@ -349,6 +375,51 @@ fn changes(
         }
     }
     Ok(())
+}
+
+/// what the folders hold that a comparison lists as edited, as far as it isn't
+/// known yet. the comparison leaves out a file when only its mode changed.
+fn folders(
+    reader: &mut Reader,
+    base: &str,
+    repository: &str,
+    files: &Transcript,
+    known: &mut Folders,
+) -> Result<Vec<Transcript>> {
+    let mut transcripts = Vec::new();
+    let Ok(compared) = compared(files) else {
+        return Ok(transcripts);
+    };
+    while let Err(wanted) = known.files(&compared) {
+        if wanted.is_empty() {
+            break;
+        }
+        for wanted in wanted {
+            if known.refuses(&wanted) {
+                continue;
+            }
+            let read = match &wanted {
+                Wanted::Entries { folder, commit } => reader.read(
+                    FOLDERS,
+                    repository,
+                    &[("folder", folder), ("commit", commit)],
+                    format!(
+                        "{base}/items?scopePath={}&recursionLevel=OneLevel&versionDescriptor.version={commit}&versionDescriptor.versionType=commit&api-version=7.1",
+                        percent_encode(folder)
+                    ),
+                )?,
+                Wanted::Modes { id } => reader.read(
+                    FOLDER_MODES,
+                    repository,
+                    &[("id", id)],
+                    format!("{base}/trees/{id}?api-version=7.1"),
+                )?,
+            };
+            known.learn(&read);
+            transcripts.push(read);
+        }
+    }
+    Ok(transcripts)
 }
 
 /// the work items opened in the period, the states of their types, and their links.
@@ -397,9 +468,10 @@ fn tickets(
     Ok(())
 }
 
-/// where the next page is. azure devops has three ways of saying so: a link
-/// in the body of a revision batch, a continuation token in a header, and a
-/// full page of a list that is read by skipping.
+/// where the next page is. azure devops has four ways of saying so: a link
+/// in the body of a revision batch, a continuation token in a header, a full
+/// page of a list that is read by skipping, and a page of a comparison that
+/// does not say it is the last.
 fn next_page(exchange: &HttpExchange) -> Option<String> {
     let url = &exchange.request.url;
     let body = serde_json::from_str::<Value>(&exchange.response.body).ok()?;
@@ -418,9 +490,15 @@ fn next_page(exchange: &HttpExchange) -> Option<String> {
     let marker = "%24skip=";
     let start = url.find(marker)? + marker.len();
     let end = url[start..].find('&').map_or(url.len(), |end| start + end);
-    let skipped = url[start..end].parse::<u64>().ok()?;
-    let listed = u64::try_from(body["value"].as_array()?.len()).ok()?;
-    (listed == PAGE).then(|| format!("{}{}{}", &url[..start], skipped + PAGE, &url[end..]))
+    let skipped = url[start..end].parse::<usize>().ok()?;
+    let (listed, more) = if let Some(compared) = body["changes"].as_array() {
+        let last = body["allChangesIncluded"] == true || compared.is_empty();
+        (compared.len(), !last)
+    } else {
+        let listed = body["value"].as_array()?.len();
+        (listed, listed == PAGE)
+    };
+    more.then(|| format!("{}{}{}", &url[..start], skipped + listed, &url[end..]))
 }
 
 /// find the local azure devops credential: the `az` sign-in, then
@@ -562,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_page_is_found_three_ways() {
+    fn the_next_page_is_found_four_ways() {
         let batch =
             "https://dev.azure.com/o/p/_apis/wit/reporting/workitemrevisions?api-version=7.1";
         let more = r#"{"values":[],"nextLink":"https://dev.azure.com/o/p/_apis/wit/reporting/workItemRevisions?continuationToken=7","isLastBatch":false}"#;
@@ -591,6 +669,20 @@ mod tests {
             next_page(&answered(skipping, &[], r#"{"value":[{}]}"#)),
             None
         );
+
+        let compared = "https://dev.azure.com/o/p/_apis/git/repositories/r/diffs/commits?%24top=1000&%24skip=7&api-version=7.1";
+        for (page, next) in [
+            (r#"{"changes":[{},{}]}"#, Some("%24skip=9&")),
+            (r#"{"changes":[{},{}],"allChangesIncluded":true}"#, None),
+            // one that neither ends nor lists anything would be asked for again.
+            (r#"{"changes":[]}"#, None),
+        ] {
+            assert_eq!(
+                next_page(&answered(compared, &[], page)),
+                next.map(|next| compared.replace("%24skip=7&", next)),
+                "{page}"
+            );
+        }
     }
 
     #[test]

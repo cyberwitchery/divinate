@@ -32,12 +32,12 @@ settings are read and the period doesn’t matter. to read the tickets and pull
 requests of its repositories, collect each of them, as
 [sources](sources.md#every-repository-of-an-organisation) shows.
 
-`--no-files` leaves out the list of files each pull request touches. that
-saves a request per pull request, and keeps their diffs (and with them your
-source code) out of `evidence/`. rules that use `paths` then answer `cannot
-tell`. one diff can still get in: on github, divinate compares the commit of
-each release and deployment with the branches, and when the commit isn’t on a
-branch, github’s answer includes the diff between the two.
+`--no-files` leaves out the list of files each pull request touches. that saves
+a request per pull request, or a few on azure devops, and keeps their diffs (and
+with them your source code) out of `evidence/`. rules that use `paths` then
+answer `cannot tell`. one diff can still get in: on github, divinate compares
+the commit of each release and deployment with the branches, and when the commit
+isn’t on a branch, github’s answer includes the diff between the two.
 
 the platform’s certificate has to come from one of the public certificate
 authorities divinate ships with. when `SSL_CERT_FILE` names a pem file,

@@ -81,8 +81,8 @@ a `▣`.
 `show` only prints how many there are. the record holds each one. for a
 ticket or a pull request that’s its title, description, labels, author, and
 whether it’s open. a pull request also has the list of files it touches. on
-azure devops, the description of a ticket and the files of a pull request aren’t
-read. a finding has its title, its severity as its label, and whether it’s open.
+azure devops, the description of a ticket isn’t read. a finding has its title,
+its severity as its label, and whether it’s open.
 
 a release has its tag and the names, sizes, and checksums of the files attached
 to it, though gitlab only gives the names. on github, it also has what the
