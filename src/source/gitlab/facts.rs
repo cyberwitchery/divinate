@@ -132,7 +132,7 @@ fn derive_project(about: &Transcript, transcripts: &[Transcript]) -> Result<Deri
         transcripts,
         &by_name,
         about,
-        &super::work::targets(transcripts),
+        &super::work::branches(transcripts),
         &mut derived,
     )?;
     let branches = derived
@@ -149,7 +149,7 @@ fn derive_project(about: &Transcript, transcripts: &[Transcript]) -> Result<Deri
         transcripts,
         &mut work,
     )?;
-    super::work::releases(&entity, id, transcripts, &mut work)?;
+    super::releases::derive(&entity, id, &branches, transcripts, &mut work)?;
     for branch in &branches {
         super::updates::derive(branch, transcripts, &mut work)?;
     }
@@ -447,7 +447,7 @@ fn checks_reading(project: &Value, branch: &str) -> Result<Reading> {
 }
 
 /// gitlab's branch wildcard: `*` stands for any run of characters.
-fn wildcard_matches(pattern: &str, name: &str) -> bool {
+pub(super) fn wildcard_matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let first = parts.next().unwrap_or_default();
     let Some(mut rest) = name.strip_prefix(first) else {

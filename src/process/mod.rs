@@ -533,7 +533,7 @@ impl TryFrom<String> for Attestation {
 /// how the runs that built the files attached to a release must have ended,
 /// named in words.
 pub enum Build {
-    /// every run the provenance of a file names concluded `success`.
+    /// every run known to have built a file concluded `success`.
     Succeeded,
 }
 

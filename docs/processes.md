@@ -303,19 +303,25 @@ steps:
 
 | commit | github | gitlab | azure devops |
 |---|---|---|---|
-| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | not read | not read |
+| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset | the commit gitlab lists for the release is in the history of a branch that one of the project’s protected branches matches, by its name or a wildcard | not read |
 
 the branches read are the default branch and the branches the changes of the
-period go into. the step is
+period go into. on gitlab, only the ones something was merged into count, but
+divinate also looks for the commit on protected branches nothing was merged
+into. the step is
 
-- **kept** when one of them is protected and holds the commit.
+- **kept** when a protected branch holds the commit.
 - **broken** when a branch read holds the commit, every branch read was
-  compared with it, and none of those that hold it is protected.
-- **cannot tell** when no branch read holds the commit, since it may be on a
-  branch the collection didn’t read; when the commit couldn’t be read; when no
-  protected branch is known to hold it and a comparison or a branch’s
-  protection couldn’t be read; when the platform doesn’t read the commit; or
-  when the collection was made by a version of divinate that didn’t.
+  compared with it, and none of those that hold it is protected. on gitlab, the
+  list of what was merged in the period must have been read, and when a
+  protected branch wasn’t compared, the list of all branches that hold the
+  commit too. a protected name that no branch has changes nothing.
+- **cannot tell** when neither a branch read nor a protected one is known to
+  hold the commit, since it may be on a branch the collection didn’t read; when
+  the commit couldn’t be read; when no protected branch is known to hold it and
+  a comparison, a branch’s protection, or one of these lists on gitlab couldn’t
+  be read; when the platform doesn’t read the commit; or when the collection was
+  made by a version of divinate that didn’t.
 
 whether a branch holds the commit is as of the collection: a branch that is
 later reset no longer holds it, and one the commit is merged into later does.
@@ -339,7 +345,7 @@ steps:
 
 | build | github | gitlab | azure devops |
 |---|---|---|---|
-| `succeeded` | every workflow run that the provenance attestations of a counted file name concluded `success` | not read | not read |
+| `succeeded` | every workflow run that the provenance attestations of a counted file name concluded `success` | every pipeline gitlab lists for a counted file, in the package its link is to, ended with `success` | not read |
 
 the files counted are those that match `asset`, or every attached file
 without it. every counted file must show a run that succeeded, unlike
@@ -360,6 +366,13 @@ judges the run as a whole, at the attempt the provenance names, not the job
 inside it that built the file: a run whose build job succeeded but that a
 later job failed or cancelled is broken. like `attestation`, it relies on
 what the provenance claims; its signature isn’t checked.
+
+on gitlab, a run is the pipeline that uploaded the file to a generic package of
+the project. gitlab keeps which one that was, but not whether it also built the
+file. the step is broken when that pipeline `failed`, or was `canceled` or
+`skipped`, and `cannot tell` when it hasn’t finished, when gitlab lists none, or
+when the link of a counted file isn’t to such a package.
+[sources](sources.md#gitlab) has the details.
 
 ### deployments
 

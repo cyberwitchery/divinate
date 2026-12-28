@@ -78,11 +78,49 @@ pub(crate) struct Release {
 /// the commit a release was made from or a deployment deployed, as its source
 /// told it.
 pub(crate) struct Commit<'a> {
-    /// the tag of a release, the commit, and whether each branch read holds it;
-    /// or why the commit is not known.
+    /// the tag of a release, the commit, whether each branch read holds it, and
+    /// under `gap` why a branch may be missing; or why the commit is not known.
     pub commit: std::result::Result<Value, String>,
     /// the readings that said so.
     pub from: Vec<&'a Transcript>,
+}
+
+/// whether a reading of a branch and a commit says the branch's history holds
+/// the commit, or why that is not known.
+pub(crate) type Contains = fn(&Transcript) -> std::result::Result<bool, String>;
+
+/// for each branch read, whether its history holds a commit, adding the
+/// readings of `resource` that said so to `from`.
+pub(crate) fn holding<'a>(
+    commit: &str,
+    repository: &Entity,
+    branches: &[Entity],
+    (resource, contains): (&str, Contains),
+    transcripts: &'a [Transcript],
+    from: &mut Vec<&'a Transcript>,
+) -> Vec<Value> {
+    let mut held = Vec::new();
+    for branch in branches {
+        let Some(name) = branch.name.strip_prefix(&format!("{}@", repository.name)) else {
+            continue;
+        };
+        let mut entry = json!({ "branch": branch.uid, "name": name });
+        let comparison = transcripts.iter().find(|reading| {
+            reading.contents.resource == resource
+                && reading.parameter("branch") == Some(name)
+                && reading.parameter("commit") == Some(commit)
+        });
+        match comparison.map(|reading| {
+            from.push(reading);
+            contains(reading)
+        }) {
+            Some(Ok(contains)) => entry["contains"] = Value::Bool(contains),
+            Some(Err(reason)) => entry["gap"] = Value::String(reason),
+            None => entry["gap"] = Value::String("it was not compared".into()),
+        }
+        held.push(entry);
+    }
+    held
 }
 
 /// the branch a change goes into.
@@ -540,18 +578,21 @@ impl<'a> Work<'a> {
         Ok(())
     }
 
-    /// record, per file attached to a release, the runs its provenance
-    /// attestations name and how each ended, or why that is not known. the
-    /// signatures of the attestations are not checked, and the record says so.
-    pub fn build(&mut self, release: &str, files: &[Value], from: &[&Transcript]) -> Result<()> {
+    /// record the runs that built each file attached to a release. `built` has
+    /// `files`, each with its `runs` and how they ended, or a `gap`.
+    pub fn build(&mut self, release: &str, built: Value, from: &[&Transcript]) -> Result<()> {
         let mut statement = build::state(
             &self.host.uid(kind::RELEASE, release),
             aspect::BUILD,
-            Reading::recorded(json!({ "signatures_checked": false, "files": files }))?,
+            Reading::recorded(built)?,
             from,
         );
-        let unknown = files
-            .iter()
+        let unknown = statement
+            .reading
+            .value()
+            .and_then(|built| built["files"].as_array())
+            .into_iter()
+            .flatten()
             .filter(|file| {
                 file["gap"].is_string()
                     || file["runs"]
@@ -584,21 +625,23 @@ impl<'a> Work<'a> {
             reading,
             &commit.from,
         );
-        let unknown = statement
-            .reading
-            .value()
+        let value = statement.reading.value();
+        let missing = value.and_then(|value| value["gap"].as_str().map(str::to_owned));
+        let unknown = value
             .and_then(|value| value["branches"].as_array())
             .into_iter()
             .flatten()
             .filter(|branch| branch["gap"].is_string())
             .filter_map(|branch| branch["name"].as_str())
             .collect::<Vec<_>>();
-        if !unknown.is_empty() {
-            statement.note = Some(format!(
+        let unknown = (!unknown.is_empty()).then(|| {
+            format!(
                 "whether {} holds the commit could not be read",
                 unknown.join(", ")
-            ));
-        }
+            )
+        });
+        let notes = unknown.into_iter().chain(missing).collect::<Vec<_>>();
+        statement.note = (!notes.is_empty()).then(|| notes.join("; "));
         self.derived.statements.push(statement);
         Ok(())
     }

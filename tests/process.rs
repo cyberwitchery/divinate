@@ -2049,17 +2049,18 @@ fn a_branch_with_rules_is_protected_and_one_whose_protection_is_unread_cannot_te
         403,
         r#"{"message":"Resource not accessible by integration"}"#.to_owned(),
     );
+    let untold = |what: &str| {
+        Outcome::CannotTell(format!("no protected branch read is known to hold commit {RELEASED}, and main (its branch {what} could not be read (permission denied: HTTP 403: Resource not accessible by integration)) could not be told"))
+    };
+    let rules = format!("{API}/rules/branches/main?per_page=100");
+    let mut unread = released();
+    unread.insert(rules.clone(), denied.clone());
+    assert_eq!(made_from(&collect(&unread).0)["v1"], untold("rules"));
     responses.insert(format!("{API}/branches/main/protection"), denied);
     let (collection, _) = collect(&responses);
-    assert_eq!(
-        made_from(&collection)["v1"],
-        Outcome::CannotTell(format!("no protected branch read is known to hold commit {RELEASED}, and main (its branch protection could not be read (permission denied: HTTP 403: Resource not accessible by integration)) could not be told"))
-    );
+    assert_eq!(made_from(&collection)["v1"], untold("protection"));
 
-    responses.insert(
-        format!("{API}/rules/branches/main?per_page=100"),
-        (200, RULESETS.to_owned()),
-    );
+    responses.insert(rules, (200, RULESETS.to_owned()));
     responses.insert(
         format!("{API}/rulesets/25620041"),
         ruleset(25_620_041, None),

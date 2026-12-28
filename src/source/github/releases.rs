@@ -10,9 +10,8 @@ use super::capture::{ANNOTATED_TAG, ATTESTATIONS, COMPARISON, RELEASES, TAG, WOR
 use super::work::actor;
 use crate::error::Result;
 use crate::model::{aspect, kind, Entity};
-use crate::source::build::{all, find, items, object_id, Span};
-use crate::source::work::Commit;
-use crate::source::work::{Release, Work};
+use crate::source::build::{all, cite, find, items, object_id, Span};
+use crate::source::work::{self, Commit, Contains, Release, Work};
 use crate::transcript::{Termination, Transcript};
 
 const SLSA_PROVENANCE: &str = "https://slsa.dev/provenance/";
@@ -256,7 +255,9 @@ pub(super) fn derive(
         work.attestations(&id, &files, note, &from)?;
         let (files, mut from) = built(attached, transcripts);
         from.insert(0, listing);
-        work.build(&id, &files, &from)?;
+        // the signatures of the attestations are not checked.
+        let built = json!({ "signatures_checked": false, "files": files });
+        work.build(&id, built, &from)?;
         let mut commit = made_from(tag, repository, branches, transcripts);
         commit.from.insert(0, listing);
         work.commit(kind::RELEASE, &id, commit)?;
@@ -289,26 +290,8 @@ pub(super) fn holding<'a>(
     transcripts: &'a [Transcript],
     from: &mut Vec<&'a Transcript>,
 ) -> Vec<Value> {
-    let mut held = Vec::new();
-    for branch in branches {
-        let Some(name) = branch.name.strip_prefix(&format!("{}@", repository.name)) else {
-            continue;
-        };
-        let mut entry = json!({ "branch": branch.uid, "name": name });
-        let comparison = all(transcripts, COMPARISON).find(|reading| {
-            reading.parameter("branch") == Some(name) && reading.parameter("commit") == Some(commit)
-        });
-        match comparison.map(|reading| {
-            from.push(reading);
-            contains(reading)
-        }) {
-            Some(Ok(contains)) => entry["contains"] = Value::Bool(contains),
-            Some(Err(reason)) => entry["gap"] = Value::String(reason),
-            None => entry["gap"] = Value::String("it was not compared".into()),
-        }
-        held.push(entry);
-    }
-    held
+    let compared = (COMPARISON, contains as Contains);
+    work::holding(commit, repository, branches, compared, transcripts, from)
 }
 
 /// the commit a tag points to, through its annotated tags, or why it is not known.
@@ -409,12 +392,6 @@ fn built<'a>(assets: &[Value], transcripts: &'a [Transcript]) -> (Vec<Value>, Ve
         files.push(file);
     }
     (files, read)
-}
-
-fn cite<'a>(read: &mut Vec<&'a Transcript>, reading: &'a Transcript) {
-    if !read.iter().any(|known| known.id == reading.id) {
-        read.push(reading);
-    }
 }
 
 /// the runs the provenance attestations of one attached file name, each once.
