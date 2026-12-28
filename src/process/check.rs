@@ -19,6 +19,7 @@ use crate::model::{
 use crate::pack::{Asked, NoPacks, Packs, Shape};
 use crate::record::Collection;
 use crate::source;
+use crate::source::work::Held;
 use crate::{format_time, parse_time};
 /// check a process that uses no packs against one collection.
 ///
@@ -937,6 +938,9 @@ impl<'a> Index<'a> {
             let reason = statement.reading.gap_reason().unwrap_or_default();
             return Outcome::CannotTell(format!("its commit could not be read ({reason})"));
         };
+        if let Some(reason) = value["unknown"].as_str() {
+            return Outcome::CannotTell(format!("its commit is not known ({reason})"));
+        }
         let sha = value["commit"].as_str().unwrap_or_default();
         let (mut held, mut unknown) = (false, Vec::new());
         for branch in value["branches"].as_array().into_iter().flatten() {
@@ -1478,25 +1482,22 @@ impl<'a> Index<'a> {
     /// environment, so it says nothing about a deployment that never ran.
     fn held_back(&self, target: &Entity) -> Option<Outcome> {
         let read = self.derived.statement(&target.uid, aspect::DEPLOYMENT)?;
-        let statuses = read.reading.value()?["statuses"].as_array()?;
-        let states = statuses
-            .iter()
-            .filter_map(|status| status["state"].as_str())
-            .collect::<Vec<_>>();
-        let waited = states.iter().rposition(|state| *state == "waiting")?;
-        let since = &states[waited + 1..];
-        // github sets only a deployment that succeeded to `inactive`.
-        let ran = ["queued", "in_progress", "success", "inactive"];
-        if since.iter().any(|state| ran.contains(state)) {
-            return None;
+        let value = read.reading.value()?;
+        let held = match value.get("held_back") {
+            Some(held) => held.clone(),
+            // a collection from before `held_back` was recorded has github's statuses.
+            None => Held::recorded(source::github::held_back(value["statuses"].as_array()?)),
+        };
+        if let Some(reason) = held["gap"].as_str() {
+            return Some(Outcome::CannotTell(format!(
+                "whether it ran is not known ({reason})"
+            )));
         }
-        Some(match since.last() {
-            None | Some(&"pending") => {
-                Outcome::Pending("it was still waiting to run when it was read".into())
-            }
-            Some(state) => Outcome::NotApplicable(format!(
-                "it never ran: its status went from waiting to {state}"
-            )),
+        Some(if held["waiting"].as_bool()? {
+            Outcome::Pending("it was still waiting to run when it was read".into())
+        } else {
+            let ended = held["ended"].as_str().unwrap_or_default();
+            Outcome::NotApplicable(format!("it never ran: {ended}"))
         })
     }
 

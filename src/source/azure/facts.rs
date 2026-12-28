@@ -253,6 +253,7 @@ fn derive_project(
     let mut work = Work::new(&HOST, &entity, derived);
     super::work::derive(&entity, id, &names, transcripts, &mut work)?;
     super::work::updates(&branches, transcripts, &mut work)?;
+    super::deployments::derive(&entity, id, transcripts, &mut work)?;
     work.finish();
     derived.entities.push(entity);
     Ok(())

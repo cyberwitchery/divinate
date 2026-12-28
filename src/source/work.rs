@@ -200,12 +200,36 @@ pub(crate) struct Deployment<'a> {
     /// what the deployment is, its statuses, its run, and the run's reviews.
     pub value: Value,
     pub creator: Option<Actor>,
+    /// what held it back, unless it ran or never waited.
+    pub held: Option<Held>,
     pub deployed: Happened,
     /// the approvals of its environment, or why they are not known.
     pub approvals: std::result::Result<Vec<Happened>, String>,
     pub listing: &'a Transcript,
     /// every transcript the deployment was read from.
     pub from: Vec<&'a Transcript>,
+}
+
+/// what held a deployment back, as far as its source says.
+pub(crate) enum Held {
+    /// it was still waiting to run when it was read.
+    Waiting,
+    /// it ended without having run, and how.
+    Ended(String),
+    /// whether it ran is not known, and why.
+    Unknown(String),
+}
+
+impl Held {
+    /// how the record holds it.
+    pub fn recorded(held: Option<Self>) -> Value {
+        match held {
+            None => Value::Null,
+            Some(Self::Waiting) => json!({ "waiting": true }),
+            Some(Self::Ended(how)) => json!({ "waiting": false, "ended": how }),
+            Some(Self::Unknown(why)) => json!({ "gap": why }),
+        }
+    }
 }
 
 /// another item that refers to this one.
@@ -504,8 +528,9 @@ impl<'a> Work<'a> {
 
     /// record one deployment: what it is, who created it and when, and the
     /// approvals of its environment or why they are not known.
-    pub fn deployment(&mut self, deployment: Deployment) -> Result<()> {
+    pub fn deployment(&mut self, mut deployment: Deployment) -> Result<()> {
         let id = self.host.uid(kind::DEPLOYMENT, &deployment.id);
+        deployment.value["held_back"] = Held::recorded(deployment.held);
         self.derived.entities.push(Entity {
             uid: id.clone(),
             class: Class::Product,
@@ -704,8 +729,36 @@ impl<'a> Work<'a> {
     /// the items of one population, as its listings reported them. the
     /// population is a gap when one of the listings did not complete.
     pub fn population(&mut self, of: &str, aspect: &str, listings: &[&Transcript]) -> Result<()> {
+        let statement = self.listed(of, aspect, listings)?;
+        self.derived.statements.push(statement);
+        Ok(())
+    }
+
+    /// the same for listings that leave some out, which `note` says. when they
+    /// hold none, the population is a gap, and `if_empty` says why.
+    pub fn part_of_population(
+        &mut self,
+        of: &str,
+        aspect: &str,
+        listings: &[&Transcript],
+        note: &str,
+        if_empty: &str,
+    ) -> Result<()> {
+        let mut statement = self.listed(of, aspect, listings)?;
+        if statement.reading.value().is_some() {
+            if self.members.contains_key(aspect) {
+                statement.note = Some(note.into());
+            } else {
+                statement.reading = Reading::gap(if_empty);
+            }
+        }
+        self.derived.statements.push(statement);
+        Ok(())
+    }
+
+    fn listed(&self, of: &str, aspect: &str, listings: &[&Transcript]) -> Result<Statement> {
         let members = self.members.get(aspect).map_or(&[][..], Vec::as_slice);
-        self.derived.statements.push(build::population(
+        build::population(
             &self.scope.uid,
             aspect,
             of,
@@ -714,8 +767,7 @@ impl<'a> Work<'a> {
                 .and_then(|listing| build::interval(listing)),
             members,
             listings,
-        )?);
-        Ok(())
+        )
     }
 
     /// the source answered that it keeps nothing of a kind, and why. that is

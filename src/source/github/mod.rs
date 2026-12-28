@@ -19,6 +19,8 @@ pub use capture::{
     RUN_APPROVALS, SECRET_SCANNING, STATUSES, TAG, TIMELINE, WORKFLOW_RUN, WORK_ITEMS,
 };
 
+pub(crate) use deployments::held_back;
+
 use crate::source::build::Host;
 
 pub(crate) static HOST: Host = Host {

@@ -325,9 +325,10 @@ for the file, if any.
 
 #### deployments
 
-a github repository has a `deployments` statement listing the deployments
-created in the period. each one has a statement with the aspect `deployment`,
-as github answered when it was read, with its statuses oldest first:
+a github repository and an azure devops project have a `deployments` statement
+listing the deployments created in the period. each one has a statement with the
+aspect `deployment`. on github, that’s what github answered when it was read,
+with its statuses oldest first:
 
 ```json
 {
@@ -344,7 +345,8 @@ as github answered when it was read, with its statuses oldest first:
     { "state": "success", "created_at": "2026-10-13T23:08:58Z", "creator": "hellerve" }
   ],
   "run": { "repository": "cyberwitchery/familiar", "id": 38482246325 },
-  "reviews": []
+  "reviews": [],
+  "held_back": null
 }
 ```
 
@@ -357,12 +359,70 @@ couldn’t be read. a review is `{ "state", "user", "comment" }`, where `state`
 is `approved`, `rejected`, or `pending`. `inactive` means a later deployment
 to the same environment superseded this one, not that it failed.
 
+`held_back` is `null` for a deployment that ran or never had to wait. for one
+that was still waiting when it was read it’s `{ "waiting": true }`, and for one
+that waited and never ran `{ "waiting": false, "ended": "…" }`, where `ended`
+says what became of it. it’s an object with only a `gap` when the platform’s
+answer doesn’t say.
+
+on azure devops, it’s a deployment of a classic release:
+
+```json
+{
+  "id": 412,
+  "environment": "Production",
+  "labels": ["Production"],
+  "release": { "id": 97, "name": "Release-12", "definition": "deploy the shop" },
+  "attempt": 1,
+  "artifacts": [
+    {
+      "type": "Build",
+      "alias": "_shop",
+      "repository": "shop",
+      "ref": "refs/heads/main",
+      "sha": "5f2c0d9e7b1a48c36d5e90f1a2b3c4d5e6f70819",
+      "build": "3104"
+    }
+  ],
+  "created_at": "2026-11-03T09:15:02.050Z",
+  "creator": "alice@acme.example",
+  "requested_by": "Microsoft.VisualStudio.Services.ReleaseManagement",
+  "reason": "automated",
+  "started_at": "2026-11-03T13:40:28.183Z",
+  "completed_at": "2026-11-03T13:41:02.560Z",
+  "deployment_status": "succeeded",
+  "operation_status": "Approved",
+  "reviews": [
+    {
+      "state": "approved",
+      "user": "bob@acme.example",
+      "comment": "",
+      "asked": "release team",
+      "asked_at": "2026-11-03T09:15:02.633Z",
+      "changed_at": "2026-11-03T13:40:19.257Z"
+    }
+  ],
+  "held_back": null
+}
+```
+
+`created_at` is when it was queued, and `creator` who it was requested for.
+`requested_by` is usually azure devops itself, which starts one environment after
+the other. `started_at` and `completed_at` are `null` for a deployment that never
+started. `artifacts` is what the release deploys, and the `sha` of one that names
+no commit is `null`. `reviews` has the approvals someone was asked for before the
+deployment could run: `asked` is the person or group, and `user` who answered.
+`reason`, both statuses, and the `state` of a review are azure devops’ words.
+
 a deployment also has a statement with the aspect `commit`, as a release does,
-without a `tag`.
+without a `tag`. on azure devops its `branches` are empty, since the commit isn’t
+compared with any. when the release names no commit, or more than one, `commit`
+is `null` and `unknown` says why.
 
 a deployment’s `events` statement has `deployed`, at `created_at` by its
-creator, and one `approval` per approved review, by its reviewer and without
-a time. when the reviews aren’t known, `unread` says why for `approval`.
+creator, and one `approval` per approved review, by its reviewer. an approval has
+a time on azure devops and none on github. when the reviews aren’t known,
+`unread` says why for `approval`.
 
 #### branches
 

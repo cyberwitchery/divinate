@@ -37,7 +37,7 @@ project on gitlab) the rows are:
 | changes | how many pull requests were opened in the period |
 | merged changes | how many pull requests were merged in the period, whenever they were opened |
 | releases | how many releases were published in the period, on github and gitlab |
-| deployments | how many deployments were created in the period, on github |
+| deployments | how many deployments were created in the period, on github, and of classic releases on azure devops |
 | code scanning findings, dependency findings, secret findings | how many alerts each github scanner opened in the period |
 | code scanning backlog, dependency backlog, secret backlog | how many alerts of each github scanner were open at some time in the period, whenever they were opened |
 
@@ -49,7 +49,7 @@ a single repository.
 on azure devops, an organisation has a `projects` row, and each project a
 `project` row with its visibility and a `repositories` row. when you collect a
 single project, its block also has the `tickets`, `changes`, and `merged changes`
-of all its repositories.
+of all its repositories, and the `deployments` of its classic releases.
 
 ## rows about a branch
 
@@ -102,6 +102,11 @@ approved, rejected, or pending, by whom, and with what comment. it also has, for
 each branch the collection read, whether that branch held the deployed commit
 when it was read. a part that couldn’t be read is a gap with the reason.
 
+an azure devops deployment has its environment, the release it deployed and the
+commit that names, when it was queued, who it was requested for, when it started
+and ended, and each approval someone was asked for before it could run: who gave
+it, when, and with what comment. the commit isn’t compared with any branch.
+
 the record also holds everything that happened to each of them:
 
 | event | on | meaning |
@@ -118,7 +123,7 @@ the record also holds everything that happened to each of them:
 | check passed, check failed | changes | a ci check finished. the event has the name of the check. one that was skipped is neither |
 | merge | changes, branches | the pull request was merged |
 | published | releases | the release was published, and by whom |
-| deployed | deployments | the deployment was created, and by whom |
+| deployed | deployments | the deployment was created, and by whom. on azure devops, that’s when it was queued, and who it was requested for |
 | push | branches | someone updated the branch without a pull request |
 | force push | branches | someone rewrote the branch’s history. gitlab and azure devops don’t tell it from a `push` |
 | bypass | branches | someone updated the branch, by a merge or a push, although its rules said no |

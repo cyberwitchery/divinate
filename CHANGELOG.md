@@ -89,6 +89,10 @@ no verdicts.
   the run that made it, and that run's reviews for its environment, and let a
   process pick deployments with `kind: deployment` and ask for an approval of
   one with `event: approval`
+- on azure devops, read each deployment of a classic release queued in the
+  period, with who it was requested for, who approved it and when, and the commit
+  it was made from, so `kind: deployment` works there too. the deployments of
+  yaml pipelines aren't read, and the `deployments` row says so
 - when a process picks items with more than one of `label`, `into`, and
   `paths`, `check` gives one number for what is left after all of them, instead
   of repeating it as if it were the count of each

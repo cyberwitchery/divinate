@@ -143,7 +143,7 @@ fn opened(listing: &Transcript, field: &str) -> Vec<Value> {
 
 /// a time as azure devops wrote it, in utc to the millisecond. the source
 /// writes between zero and seven decimal places, which do not sort as text.
-fn moment(value: &Value) -> Option<String> {
+pub(super) fn moment(value: &Value) -> Option<String> {
     let at = parse_time(value.as_str()?).ok()?.to_offset(UtcOffset::UTC);
     Some(format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
