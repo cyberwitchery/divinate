@@ -1401,9 +1401,7 @@ impl<'a> Index<'a> {
         };
         let matching = self.matching(step, target, events, bound, false)?;
         let outcome = self.decided(step, target, events, &matching, closed)?;
-        if step.by != Some(By::AnotherPerson)
-            || !matches!(outcome, Outcome::Broken(_) | Outcome::Pending(_))
-        {
+        if !matches!(outcome, Outcome::Broken(_) | Outcome::Pending(_)) {
             return Ok(outcome);
         }
         // an account that may be a person's is not known to be a bot's either.
@@ -1415,23 +1413,45 @@ impl<'a> Index<'a> {
             .filter(|who| self.is_a_person(who).is_none())
             .map(|who| self.derived.name(who))
             .collect::<BTreeSet<_>>();
-        if unsaid.is_empty() {
+        let unnamed = possible
+            .iter()
+            .find_map(|event| self.unnamed(step, target, event));
+        if unsaid.is_empty() && unnamed.is_none() {
             return Ok(outcome);
         }
+        let reason = unnamed.unwrap_or_else(|| {
+            format!(
+                "{} whether {} is a person or a bot",
+                if self.accounts_as_said {
+                    "the source does not say"
+                } else {
+                    "the version of divinate that made this collection did not record"
+                },
+                unsaid.into_iter().collect::<Vec<_>>().join(" or ")
+            )
+        });
         Ok(
             match self.decided(step, target, events, &possible, closed)? {
-                Outcome::Kept | Outcome::CannotTell(_) => Outcome::CannotTell(format!(
-                    "{} whether {} is a person or a bot",
-                    if self.accounts_as_said {
-                        "the source does not say"
-                    } else {
-                        "the version of divinate that made this collection did not record"
-                    },
-                    unsaid.into_iter().collect::<Vec<_>>().join(" or ")
-                )),
+                Outcome::Kept | Outcome::CannotTell(_) => Outcome::CannotTell(reason),
                 _ => outcome,
             },
         )
+    }
+
+    /// whom the source leaves unnamed, so that an approval may or may not count.
+    fn unnamed(&self, step: &Step, target: &Entity, event: &Entity) -> Option<String> {
+        let named = |entity: &Entity| self.actors.contains_key(entity.uid.as_str());
+        if target.kind != kind::DEPLOYMENT || event.kind != event::APPROVAL {
+            return None;
+        }
+        let whom = if !named(event) {
+            "a person for every approval of"
+        } else if step.by.is_some() && !named(target) {
+            "the person who created"
+        } else {
+            return None;
+        };
+        Some(format!("the source does not name {whom} {}", target.name))
     }
 
     /// what the events that count for a step make of it.
@@ -1565,7 +1585,8 @@ impl<'a> Index<'a> {
     /// after the last event the step names, by the actors it allows, still
     /// standing, and one per actor unless the step asks for them by name.
     /// `unsaid` is whether an account that is not
-    /// known to be a person's or a bot's counts as a person's.
+    /// known to be a person's or a bot's counts as a person's, and an approval
+    /// that leaves someone unnamed as one more.
     fn matching(
         &self,
         step: &Step,
@@ -1608,14 +1629,17 @@ impl<'a> Index<'a> {
         // one per name is asked for, and one actor can be behind several names.
         let by_name = step.named.is_some() || step.of.is_some();
         let mut seen = BTreeSet::new();
-        Ok(timed
+        let deployment = target.kind == kind::DEPLOYMENT;
+        let by_nobody =
+            |event: &Entity| deployment && event.kind == event::APPROVAL && actor(event).is_none();
+        let mut counted = timed
             .iter()
             .filter(|(_, event)| step.event.0.contains(&event.kind))
             .filter(|(time, _)| floor.is_none_or(|floor| time.is_some_and(|time| time > floor)))
             // an event with no named actor cannot be shown to be someone else's.
             .filter(|(_, event)| {
                 step.by.as_ref().is_none_or(|by| {
-                    actor(event).is_some_and(|who| {
+                    actor(event).map_or(by_nobody(event), |who| {
                         Some(&who) != author
                             && match by {
                                 By::SomeoneElse => true,
@@ -1630,7 +1654,16 @@ impl<'a> Index<'a> {
             // and each one counts.
             .filter(|(_, event)| by_name || actor(event).is_none_or(|who| seen.insert(who)))
             .map(|(_, event)| *event)
-            .collect())
+            .collect::<Vec<_>>();
+        if !unsaid {
+            // somebody approved, and whoever made it can be only one of the named.
+            let named = counted.iter().filter(|event| !by_nobody(event)).count();
+            counted.truncate(match step.by {
+                None => named.max(1),
+                Some(_) => named.saturating_sub(usize::from(deployment && author.is_none())),
+            });
+        }
+        Ok(counted)
     }
 
     /// whether an actor's account is a person's and not a bot's. `None` when

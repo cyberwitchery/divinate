@@ -10,7 +10,7 @@ use super::work::{actor, moment, moment_value};
 use crate::error::Result;
 use crate::model::{aspect, event, kind, Entity};
 use crate::source::build::{find, object_id, Span};
-use crate::source::work::{Commit, Deployment, Happened, Held, Work};
+use crate::source::work::{Actor, Commit, Deployment, Happened, Held, Work};
 use crate::transcript::Transcript;
 
 /// what a list of deployments leaves out, and why an empty one says nothing.
@@ -42,6 +42,14 @@ fn name(identity: &Value) -> Value {
     actor(identity).map_or(Value::Null, |who| who.login.into())
 }
 
+/// the account an identity names, if it's a user's and not a service or a group.
+fn person(identity: &Value) -> Option<Actor> {
+    let (kind, _) = identity["descriptor"].as_str()?.split_once('.')?;
+    // an entra account, a microsoft account, and one bound to neither.
+    let user = ["aad", "msa", "bnd"].contains(&kind);
+    actor(identity).filter(|_| user)
+}
+
 /// whether azure devops wrote one of these words. it isn't consistent about
 /// the case of the first letter.
 fn says(value: &Value, words: &[&str]) -> bool {
@@ -68,10 +76,17 @@ fn held(deployment: &Value) -> Option<Held> {
         "evaluatingGates",
         "manualInterventionPending",
     ];
+    let ended = [
+        "rejected",
+        "canceled",
+        "gateFailed",
+        "phaseFailed",
+        "phaseCanceled",
+    ];
     let word = |status: &Value| status.as_str().unwrap_or("unknown").to_owned();
     Some(if says(operation, &waiting) {
         Held::Waiting
-    } else if says(operation, &["rejected", "canceled", "gateFailed"]) {
+    } else if says(operation, &ended) {
         Held::Ended(format!("its status is {}", word(operation)))
     } else {
         Held::Unknown(format!(
@@ -183,7 +198,7 @@ pub(super) fn derive(
             continue;
         };
         let release = &deployment["release"];
-        let creator = actor(&deployment["requestedFor"]);
+        let creator = person(&deployment["requestedFor"]);
         // another project can have a deployment with the same id.
         let key = format!("{project_id}/{id}");
         let artifacts = artifacts(&deployment);
@@ -209,21 +224,18 @@ pub(super) fn derive(
             "operation_status": deployment["operationStatus"],
         });
         value["reviews"] = reviews(&approvals);
-        let approvals = approvals.and_then(|approvals| {
-            if creator.is_none() {
-                return Err("azure devops does not say who it was requested for".into());
-            }
+        let approvals = approvals.map(|approvals| {
             let given = approvals.into_iter();
-            Ok(given
+            given
                 .filter(|approval| says(&approval["status"], &["approved"]))
                 .map(|approval| Happened {
                     kind: event::APPROVAL,
                     id: format!("approval/deployment/{key}/{}", approval["id"]),
                     at: moment(&approval["modifiedOn"]),
-                    actor: actor(&approval["approvedBy"]),
+                    actor: person(&approval["approvedBy"]),
                     name: None,
                 })
-                .collect())
+                .collect()
         });
         let commit = match commit(&artifacts) {
             Ok(sha) => json!({
@@ -245,7 +257,7 @@ pub(super) fn derive(
                 release["name"].as_str().unwrap_or("a release"),
             ),
             deployed: Happened::new(event::DEPLOYED, format!("deployed/{key}"), created_at)
-                .by(actor(&deployment["requestedFor"])),
+                .by(person(&deployment["requestedFor"])),
             id: key,
             creator,
             held: held(&deployment),

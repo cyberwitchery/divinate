@@ -436,12 +436,15 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   before it could run. a release that goes to the same environment again makes
   another deployment, with approvals of its own. azure devops starts most
   deployments itself, one environment after the other, so a deployment counts as
-  made by the person it was requested for. where nobody has to approve, azure
-  devops writes an approval of its own, and divinate leaves that out. it also
-  leaves out the approvals after a deployment, which only let the release go on
-  to the next environment. it doesn’t read gates, only that one held a deployment
-  back. this takes one request per hundred deployments changed since the start of
-  the period, so usually one.
+  made by the person it was requested for. that can also be a service, such as
+  `GitHub`, an application, or a group, and a service can give an approval, too.
+  azure devops doesn’t say which person is behind one, so the record has its name
+  but nobody as the one who acted. where nobody has to approve, azure devops
+  writes an approval of its own, and divinate leaves that out. it also leaves out
+  the approvals after a deployment, which only let the release go on to the next
+  environment. it doesn’t read gates, only that one held a deployment back. this
+  takes one request per hundred deployments changed since the start of the
+  period, so usually one.
 
   the deployments of yaml pipelines aren’t read, and a note on the `deployments`
   row says so. when no classic release was deployed in the period, the row is a

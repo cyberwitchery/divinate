@@ -1978,8 +1978,15 @@ fn listed(items: &[Value]) -> (u16, String) {
     (200, page.to_string())
 }
 
+/// an account of this kind, as azure devops marks it.
+fn account(id: u64, kind: &str) -> Value {
+    let mut account = serde_json::from_str::<Value>(&user(id)).unwrap();
+    account["descriptor"] = format!("{kind}.NmYwNDMxYzk").into();
+    account
+}
+
 fn person(id: u64) -> Value {
-    serde_json::from_str(&user(id)).unwrap()
+    account(id, "aad")
 }
 
 /// who starts a stage after the one before it, and turns down an approval
@@ -1989,6 +1996,7 @@ fn service() -> Value {
         "id": "0000000d-0000-8888-8000-000000000000",
         "displayName": "Microsoft.VisualStudio.Services.ReleaseManagement",
         "uniqueName": null,
+        "descriptor": "s2s.MDAwMDAwMGQ",
     })
 }
 
@@ -2123,21 +2131,137 @@ fn a_deployment_is_approved_by_someone_else_than_the_one_it_was_requested_for() 
                 "whether {DEPLOYMENT} had a approval could not be read (azure devops' answer lists no approvals)"
             ))),
         ),
-        (
-            "azure devops doesn't say who it was requested for",
-            {
-                let mut deployment = gated(20, &[approved(3)]);
-                deployment["requestedFor"] = nobody.clone();
-                deployment
-            },
-            both(Outcome::CannotTell(format!(
-                "whether {DEPLOYMENT} had a approval could not be read (azure devops does not say who it was requested for)"
-            ))),
-        ),
     ] {
         let found = judged(APPROVED, &deploying(&[deployment]).0);
         assert_eq!(found, [(DEPLOYMENT.to_owned(), expected.to_vec())], "{case}");
     }
+}
+
+/// a deployment requested for one account and approved by others.
+fn made_for(creator: &Value, approvers: &[&Value]) -> (Collection, Vec<Transcript>) {
+    let approvals = (5..).zip(approvers);
+    let approvals = approvals.map(|(id, by)| asked(id, "approved", by));
+    let mut deployment = gated(20, &approvals.collect::<Vec<_>>());
+    deployment["requestedFor"] = creator.clone();
+    deploying(&[deployment])
+}
+
+#[test]
+fn an_approval_is_not_known_to_be_someone_elses_when_a_service_is_named() {
+    let [creator, alice, bob, carol] = [2, 3, 4, 5].map(person);
+    let (github, repeated) = (account(8, "svc"), service());
+    let unnamed =
+        |whom: &str| Outcome::CannotTell(format!("the source does not name {whom} {DEPLOYMENT}"));
+    let who_created = || unnamed("the person who created");
+    let who_approved = || unnamed("a person for every approval of");
+    let without = |what: &str| Outcome::Broken(format!("deployed without {what}"));
+    let says = |step: &str, creator: &Value, approvers: &[&Value]| {
+        let step =
+            format!("process: p\nitems: {{kind: deployment}}\nsteps: [{{name: s, {step}}}]\n");
+        judged(&step, &made_for(creator, approvers).0)[0].1[0].clone()
+    };
+    let someone = "event: approval, by: someone else";
+    let two = "event: approval, by: someone else, at least: 2";
+    let listed = "event: approval, by: [user3@example.org]";
+    let person = "event: approval, by: another person";
+    let any_two = "event: approval, at least: 2";
+    for (step, creator, approvers, expected) in [
+        ("event: approval", &github, vec![&alice], Outcome::Kept),
+        (someone, &github, vec![&alice], who_created()),
+        (
+            someone,
+            &github,
+            vec![],
+            without("approval by someone else"),
+        ),
+        (
+            two,
+            &github,
+            vec![&alice],
+            without("approval by someone else (2 needed)"),
+        ),
+        (someone, &github, vec![&alice, &bob], Outcome::Kept),
+        (someone, &github, vec![&alice, &repeated], who_created()),
+        (two, &github, vec![&alice, &bob], who_created()),
+        (two, &github, vec![&alice, &bob, &carol], Outcome::Kept),
+        (listed, &github, vec![&alice], who_created()),
+        (listed, &github, vec![&alice, &bob], who_created()),
+        (
+            listed,
+            &github,
+            vec![&bob],
+            without("approval by user3@example.org"),
+        ),
+        (person, &github, vec![&alice], who_created()),
+        ("event: deployed", &github, vec![&alice], Outcome::Kept),
+        (
+            "event: deployed, by: someone else",
+            &github,
+            vec![&alice],
+            without("deployed by someone else"),
+        ),
+        (any_two, &github, vec![&alice, &bob], Outcome::Kept),
+        (someone, &github, vec![&repeated], who_approved()),
+        ("event: approval", &creator, vec![&repeated], Outcome::Kept),
+        (any_two, &creator, vec![&repeated, &alice], who_approved()),
+        (
+            any_two,
+            &creator,
+            vec![&repeated, &repeated],
+            who_approved(),
+        ),
+        (someone, &creator, vec![&repeated], who_approved()),
+        (someone, &creator, vec![&repeated, &creator], who_approved()),
+        (someone, &creator, vec![&repeated, &alice], Outcome::Kept),
+        (
+            two,
+            &creator,
+            vec![&repeated],
+            without("approval by someone else (2 needed)"),
+        ),
+        (two, &creator, vec![&repeated, &alice], who_approved()),
+        (listed, &creator, vec![&repeated], who_approved()),
+        (person, &creator, vec![&repeated], who_approved()),
+    ] {
+        let found = says(step, creator, &approvers);
+        assert_eq!(found, expected, "{step} for {creator} by {approvers:?}");
+    }
+
+    let undescribed = serde_json::from_str(&user(8)).unwrap();
+    for creator in [
+        service(),
+        account(8, "aadsp"),
+        account(8, "vssgp"),
+        undescribed,
+        Value::Null,
+    ] {
+        assert_eq!(
+            says(someone, &creator, &[&alice]),
+            who_created(),
+            "{creator}"
+        );
+    }
+    for creator in [account(8, "msa"), account(8, "bnd")] {
+        assert_eq!(
+            says(someone, &creator, &[&alice]),
+            Outcome::Kept,
+            "{creator}"
+        );
+    }
+}
+
+#[test]
+fn a_service_is_recorded_by_its_name_and_not_as_who_acted() {
+    let made = made_for(&account(8, "svc"), &[&service()]);
+    let derived = &made.0.contents.derived;
+    let uid = format!("dev.azure.com/deployment/{PROJECT_ID}/20");
+    let statement = derived.statement(&uid, aspect::DEPLOYMENT).unwrap();
+    let value = statement.reading.value().unwrap();
+    assert_eq!(value["creator"], "user8@example.org");
+    assert_eq!(value["reviews"][0]["user"], service()["displayName"]);
+    let mut acted = derived.relations.iter();
+    assert!(!acted.any(|link| link.kind == relation::BY && link.from.contains("deploy")));
+    verified(&made);
 }
 
 #[test]
@@ -2162,6 +2286,8 @@ fn a_deployment_that_did_not_start_is_judged_by_its_status() {
         ("Rejected", ended("Rejected")),
         ("Canceled", ended("Canceled")),
         ("gateFailed", ended("gateFailed")),
+        ("PhaseFailed", ended("PhaseFailed")),
+        ("PhaseCanceled", ended("PhaseCanceled")),
         ("Approved", unknown("Approved")),
         ("Undefined", unknown("Undefined")),
         ("Frozen", unknown("Frozen")),

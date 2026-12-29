@@ -421,8 +421,10 @@ is `null` and `unknown` says why.
 
 a deployment’s `events` statement has `deployed`, at `created_at` by its
 creator, and one `approval` per approved review, by its reviewer. an approval has
-a time on azure devops and none on github. when the reviews aren’t known,
-`unread` says why for `approval`.
+a time on azure devops and none on github. when azure devops names a service, an
+application, or a group as the `creator` or the `user` of a review, the event has
+no `by` relation. when the reviews aren’t known, `unread` says why for
+`approval`.
 
 #### branches
 

@@ -417,10 +417,11 @@ the outcomes:
 - **cannot tell** when, on github, no status names a run, the statuses name more
   than one or something that isn’t a github actions run of the repository, or the
   statuses or the run’s reviews couldn’t be read; when divinate doesn’t know the
-  word azure devops has for what became of the deployment; or when the platform
-  doesn’t read deployments. the whole check is `cannot tell` when azure devops
-  lists no deployment of a classic release in the period, since the project may
-  deploy with yaml pipelines.
+  word azure devops has for what became of the deployment; when azure devops
+  names a service and the answer depends on the person behind it; or when the
+  platform doesn’t read deployments. the whole check is `cannot tell` when azure
+  devops lists no deployment of a classic release in the period, since the
+  project may deploy with yaml pipelines.
 
 a review names the run and the environment, not the deployment. when one run
 makes several deployments to the same environment, an approval counts for each
@@ -434,6 +435,14 @@ deployment counts as created by the person it was requested for, because azure
 devops itself starts most of them, one environment after the other. where nobody
 has to approve, azure devops writes an approval of its own. that one doesn’t
 count, and nor does an approval given after the deployment ran.
+
+azure devops doesn’t always name a person. most deployments built from a github
+repository are requested for a service, and when azure devops repeats an approval
+from the stage before, a service gives it. the same person may be behind both the
+deployment and its approval, or behind two approvals. so a step with `by` or
+`at least` is `cannot tell` then, unless the answer is the same either way.
+without any approval, for example, it’s still `broken`, and when two different
+people approved, one of them is someone else.
 
 the commit of a deployment can be asked for as for a [release](#releases):
 
