@@ -1978,15 +1978,15 @@ fn listed(items: &[Value]) -> (u16, String) {
     (200, page.to_string())
 }
 
-/// an account of this kind, as azure devops marks it.
-fn account(id: u64, kind: &str) -> Value {
-    let mut account = serde_json::from_str::<Value>(&user(id)).unwrap();
-    account["descriptor"] = format!("{kind}.NmYwNDMxYzk").into();
-    account
+/// someone of this kind, as azure devops marks them.
+fn identity(id: u64, kind: &str) -> Value {
+    let mut identity = serde_json::from_str::<Value>(&user(id)).unwrap();
+    identity["descriptor"] = format!("{kind}.NmYwNDMxYzk").into();
+    identity
 }
 
 fn person(id: u64) -> Value {
-    account(id, "aad")
+    identity(id, "aad")
 }
 
 /// who starts a stage after the one before it, and turns down an approval
@@ -2149,7 +2149,7 @@ fn made_for(creator: &Value, approvers: &[&Value]) -> (Collection, Vec<Transcrip
 #[test]
 fn an_approval_is_not_known_to_be_someone_elses_when_a_service_is_named() {
     let [creator, alice, bob, carol] = [2, 3, 4, 5].map(person);
-    let (github, repeated) = (account(8, "svc"), service());
+    let (github, repeated) = (identity(8, "svc"), service());
     let unnamed =
         |whom: &str| Outcome::CannotTell(format!("the source does not name {whom} {DEPLOYMENT}"));
     let who_created = || unnamed("the person who created");
@@ -2230,8 +2230,8 @@ fn an_approval_is_not_known_to_be_someone_elses_when_a_service_is_named() {
     let undescribed = serde_json::from_str(&user(8)).unwrap();
     for creator in [
         service(),
-        account(8, "aadsp"),
-        account(8, "vssgp"),
+        identity(8, "aadsp"),
+        identity(8, "vssgp"),
         undescribed,
         Value::Null,
     ] {
@@ -2241,7 +2241,7 @@ fn an_approval_is_not_known_to_be_someone_elses_when_a_service_is_named() {
             "{creator}"
         );
     }
-    for creator in [account(8, "msa"), account(8, "bnd")] {
+    for creator in [identity(8, "msa"), identity(8, "bnd")] {
         assert_eq!(
             says(someone, &creator, &[&alice]),
             Outcome::Kept,
@@ -2252,7 +2252,7 @@ fn an_approval_is_not_known_to_be_someone_elses_when_a_service_is_named() {
 
 #[test]
 fn a_service_is_recorded_by_its_name_and_not_as_who_acted() {
-    let made = made_for(&account(8, "svc"), &[&service()]);
+    let made = made_for(&identity(8, "svc"), &[&service()]);
     let derived = &made.0.contents.derived;
     let uid = format!("dev.azure.com/deployment/{PROJECT_ID}/20");
     let statement = derived.statement(&uid, aspect::DEPLOYMENT).unwrap();
