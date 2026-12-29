@@ -12,8 +12,11 @@ use crate::source::{Clock, Fetch, Period, Roots};
 use crate::transcript::{HttpExchange, Termination, Transcript};
 
 const ORIGIN: &str = "https://dev.azure.com";
+/// where azure devops keeps classic releases.
+const RELEASE_ORIGIN: &str = "https://vsrm.dev.azure.com";
+const ORIGINS: &[&str] = &[ORIGIN, RELEASE_ORIGIN];
 static API: Api = Api {
-    origin: ORIGIN,
+    origins: ORIGINS,
     classify,
     next: next_page,
 };
@@ -60,6 +63,8 @@ pub const WORK_ITEM_REVISIONS: &str = "azure/work-item-revisions/v1";
 pub const WORK_ITEM_STATES: &str = "azure/work-item-states/v1";
 /// a batch of work items with the links the source keeps for them.
 pub const WORK_ITEM_LINKS: &str = "azure/work-item-links/v1";
+/// the deployments of one project's classic releases changed since a time.
+pub const RELEASE_DEPLOYMENTS: &str = "azure/release-deployments/v1";
 
 /// the work item fields a revision is read with.
 const FIELDS: &str = "System.Id,System.Rev,System.WorkItemType,System.State,System.Title,\
@@ -70,8 +75,8 @@ const FIELDS: &str = "System.Id,System.Rev,System.WorkItemType,System.State,Syst
 ///
 /// an organisation is read with its projects, their repositories, and the
 /// policies on the default branch of each. a project is read with the same,
-/// and with the pull requests and work items opened in the period and what
-/// happened to each.
+/// with the pull requests and work items opened in the period and what
+/// happened to each, and with the deployments of its classic releases.
 ///
 /// a reading that fails is returned as a transcript that says how it ended,
 /// not as an error.
@@ -204,8 +209,8 @@ fn branch_policies(
     )
 }
 
-/// one project: its repositories, and the pull requests and work items
-/// opened in the period with what happened to each.
+/// one project: its repositories, the pull requests and work items opened in
+/// the period with what happened to each, and its deployments.
 fn one_project(
     reader: &mut Reader,
     organisation: &str,
@@ -252,7 +257,18 @@ fn one_project(
         transcripts,
     )?;
     policy_revisions(reader, &base, &subject, period, transcripts)?;
-    tickets(reader, &base, &subject, period, transcripts)
+    tickets(reader, &base, &subject, period, transcripts)?;
+    // every deployment made in the period was last changed in it or later.
+    transcripts.push(reader.read(
+        RELEASE_DEPLOYMENTS,
+        &subject,
+        &[("from", &period.from), ("until", &period.until)],
+        format!(
+            "{RELEASE_ORIGIN}/{organisation}/{encoded}/_apis/release/deployments?minModifiedTime={}&queryOrder=ascending&%24top={PAGE}&api-version=7.1",
+            percent_encode(&period.from)
+        ),
+    )?);
+    Ok(())
 }
 
 /// the revisions of each policy that was changed after the start of the
@@ -547,7 +563,7 @@ pub fn client(token: &str, roots: &Roots) -> Box<Fetch<'static>> {
         _ => (None, Vec::new()),
     };
     reading::client(
-        ORIGIN,
+        ORIGINS,
         authorization,
         secrets,
         &[
@@ -696,6 +712,24 @@ mod tests {
             classify(401, r#"{"message":"TF400813: not authorized"}"#, &none),
             Termination::Unauthenticated { diagnostic } if diagnostic == "HTTP 401: TF400813: not authorized"
         ));
+    }
+
+    #[test]
+    fn a_token_is_sent_to_the_two_hosts_of_azure_devops_only() {
+        let mut fetch = client("pat secret", &Roots::default());
+        for url in [
+            "https://vsaex.dev.azure.com/example/_apis",
+            "https://vsrm.dev.azure.com.evil.example/example/_apis",
+            "https://user@vsrm.dev.azure.com/example/_apis",
+            "https://vsrm.dev.azure.com:8443/example/_apis",
+            "http://vsrm.dev.azure.com/example/_apis",
+        ] {
+            assert_eq!(
+                fetch(url).unwrap_err().to_string(),
+                "refused a URL outside https://dev.azure.com and https://vsrm.dev.azure.com",
+                "{url}"
+            );
+        }
     }
 
     #[test]

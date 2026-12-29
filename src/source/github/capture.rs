@@ -13,7 +13,7 @@ use super::releases::Target;
 
 const ORIGIN: &str = "https://api.github.com";
 static API: Api = Api {
-    origin: ORIGIN,
+    origins: &[ORIGIN],
     classify,
     next: linked_page,
 };
@@ -630,7 +630,7 @@ pub fn token() -> Result<String> {
 /// a fetch function that reads the github api with a credential.
 pub fn client(token: &str, roots: &Roots) -> Box<Fetch<'static>> {
     reading::client(
-        ORIGIN,
+        &[ORIGIN],
         Some(format!("Bearer {token}")),
         vec![token.to_owned()],
         &[

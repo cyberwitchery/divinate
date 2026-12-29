@@ -12,7 +12,7 @@ use super::work::{actor, unread_targets};
 use crate::error::Result;
 use crate::model::{aspect, event, kind, Entity};
 use crate::source::build::{all, find, items, object_id, Span};
-use crate::source::work::{Commit, Deployment, Happened, Work};
+use crate::source::work::{Commit, Deployment, Happened, Held, Work};
 use crate::transcript::Transcript;
 
 /// the deployments of a listing created in its period, oldest first.
@@ -114,6 +114,26 @@ fn statuses<'a>(
         )
     });
     Ok(statuses)
+}
+
+/// what held a deployment back, by the `state` of its statuses, oldest first.
+/// `None` for one that ran or never waited.
+pub(crate) fn held_back(statuses: &[Value]) -> Option<Held> {
+    let states = statuses
+        .iter()
+        .filter_map(|status| status["state"].as_str())
+        .collect::<Vec<_>>();
+    let waited = states.iter().rposition(|state| *state == "waiting")?;
+    let since = &states[waited + 1..];
+    // github sets only a deployment that succeeded to `inactive`.
+    let ran = ["queued", "in_progress", "success", "inactive"];
+    if since.iter().any(|state| ran.contains(state)) {
+        return None;
+    }
+    Some(match since.last() {
+        None | Some(&"pending") => Held::Waiting,
+        Some(state) => Held::Ended(format!("its status went from waiting to {state}")),
+    })
 }
 
 /// the run the statuses of one deployment name, or why it is not known.
@@ -293,6 +313,7 @@ pub(super) fn derive(
             id,
             value,
             creator: actor(&deployment["creator"]),
+            held: statuses.as_deref().ok().and_then(held_back),
             deployed,
             approvals,
             listing,

@@ -27,6 +27,8 @@ fn collect(scope: &str, at: &str, answer: impl Fn(&str) -> (u16, String)) -> Mad
         _ => "https://dev.azure.com/",
     };
     common::collect(scope, FROM, at, |url| {
+        // azure devops answers about classic releases on a host of its own.
+        let url = url.replace("https://vsrm.dev.", "https://dev.");
         let (status, body) = answer(url.strip_prefix(api).unwrap());
         (status, BTreeMap::new(), body)
     })

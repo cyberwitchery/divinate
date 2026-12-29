@@ -7,7 +7,8 @@ weight a verified directory can carry.
 ## your token
 
 divinate gets a token from `gh`, `glab`, or `az`, or from an environment
-variable, and sends it to that platform’s api and nowhere else.
+variable, and sends it to that platform’s api and nowhere else. for azure devops
+that’s `dev.azure.com` and, for classic releases, `vsrm.dev.azure.com`.
 
 - it only ever reads. there is no command that changes anything on the
   platform, so a read-only token is all it needs.
@@ -36,6 +37,9 @@ directory holds:
   `divinate collect --no-files` leaves these out
 - on github, the diff between a branch and the commit of a release or deployment
   that isn’t on that branch. `--no-files` doesn’t leave this one out
+- on azure devops, for each deployment of a classic release, the names of the
+  release and its environment, build, repository, and branch, who asked for it,
+  who approved it, and what they wrote with the approval
 - account names, which are email addresses on azure devops
 - on github, the names and email addresses in the commits of pull requests, and
   on gitlab the ones in the commits it makes for merged results pipelines, in

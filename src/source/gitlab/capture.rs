@@ -13,7 +13,7 @@ use crate::transcript::{Termination, Transcript};
 
 pub(super) const ORIGIN: &str = "https://gitlab.com";
 static API: Api = Api {
-    origin: ORIGIN,
+    origins: &[ORIGIN],
     classify,
     next: linked_page,
 };
@@ -421,7 +421,7 @@ pub fn token() -> Result<String> {
 /// a fetch function that reads the gitlab.com api with a credential.
 pub fn client(token: &str, roots: &Roots) -> Box<Fetch<'static>> {
     reading::client(
-        ORIGIN,
+        &[ORIGIN],
         Some(format!("Bearer {token}")),
         vec![token.to_owned()],
         &[("accept", "application/json")],

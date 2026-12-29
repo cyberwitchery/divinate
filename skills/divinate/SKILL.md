@@ -73,7 +73,7 @@ some more things to keep in mind:
 | does every release have an sbom or a signature attached? | steps on `kind: release` with `asset: '<pattern>'` (github and gitlab) |
 | was a release built the way it should be, from a protected branch? | steps on `kind: release` with `attestation: provenance` (github only), `build: succeeded`, or `commit: on a protected branch` (github and gitlab) |
 | did only certain people publish releases? | `kind: release` with `event: published` and `by: [account, ...]`. a release that someone else published shows up as `pending`, not `broken`, so list those as well |
-| was every deployment to an environment approved? | `kind: deployment` with `label: <environment>` and `event: approval` (github only) |
+| was every deployment to an environment approved? | `kind: deployment` with `label: <environment>` and `event: approval` (github, and classic releases on azure devops) |
 | how long does it take to close a ticket? what share was reviewed? | `measures` with `from`/`to`, or `share: <step>` |
 | is a checklist in the description filled in, or anything else that needs reading text? | a pack, if one is configured in `divinate.yaml`: `divinate pack <name>` |
 | what changed in the settings since last time? | `divinate ledger`, rows marked `▣`. on github and azure devops, the `rules history` row also has the changes to rulesets and policies in the period |

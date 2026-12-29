@@ -28,8 +28,8 @@ const CERT_FILE: &str = "SSL_CERT_FILE";
 
 /// how one source's api is read.
 pub(crate) struct Api {
-    /// the only origin requests may go to, such as `https://api.github.com`.
-    pub origin: &'static str,
+    /// the only origins requests may go to, such as `https://api.github.com`.
+    pub origins: &'static [&'static str],
     /// how a failed response ends a reading.
     pub classify: fn(u16, &str, &BTreeMap<String, String>) -> Termination,
     /// where the next page of a reading is, if the source says there is one.
@@ -105,10 +105,11 @@ impl<'a> Reader<'a> {
 
     pub fn pages(&mut self, first: String) -> (Vec<HttpExchange>, Termination) {
         let mut exchanges = Vec::new();
+        let origin = origin_of(self.api.origins, &first);
         let mut url = first;
         let (mut pages, mut retries, mut waits) = (0, 0, 0);
         loop {
-            if !on_origin(self.api.origin, &url) {
+            if !origin.is_some_and(|origin| on_origin(origin, &url)) {
                 return (exchanges, Termination::UnsafeRedirect { location: url });
             }
             let exchange = match (self.fetch)(&url) {
@@ -317,7 +318,7 @@ impl Roots {
     }
 }
 
-/// a fetch function that reads one origin.
+/// a fetch function that reads `origins` and nothing else.
 ///
 /// `authorization` is the value of the header that carries the credential, or
 /// `None` to read without one. the server's certificate has to chain to one of
@@ -325,7 +326,7 @@ impl Roots {
 /// kept, and a response that repeats one of `secrets` is refused instead of
 /// retained.
 pub(crate) fn client(
-    origin: &'static str,
+    origins: &'static [&'static str],
     authorization: Option<String>,
     secrets: Vec<String>,
     request_headers: &'static [(&'static str, &'static str)],
@@ -340,9 +341,10 @@ pub(crate) fn client(
         .build()
         .into();
     Box::new(move |url| {
-        if !on_origin(origin, url) {
-            return Err(Error::Invalid(format!("refused a URL outside {origin}")));
-        }
+        let Some(origin) = origin_of(origins, url) else {
+            let origins = origins.join(" and ");
+            return Err(Error::Invalid(format!("refused a URL outside {origins}")));
+        };
         let mut request = agent.get(url).header(
             "user-agent",
             concat!("divinate/", env!("CARGO_PKG_VERSION")),
@@ -383,6 +385,12 @@ pub(crate) fn client(
         }
         Ok(exchange(url, status, headers, body))
     })
+}
+
+/// the one of `origins` a url is on.
+fn origin_of(origins: &[&'static str], url: &str) -> Option<&'static str> {
+    let mut origins = origins.iter().copied();
+    origins.find(|origin| on_origin(origin, url))
 }
 
 pub(crate) fn on_origin(origin: &str, url: &str) -> bool {
@@ -458,13 +466,14 @@ mod tests {
     use super::*;
 
     const ORIGIN: &str = "https://api.example.org";
+    const ELSEWHERE: &str = "https://elsewhere.example.org";
 
     fn classify(status: u16, body: &str, headers: &BTreeMap<String, String>) -> Termination {
         failure(status, body, headers, "ratelimit-reset")
     }
 
     static API: Api = Api {
-        origin: ORIGIN,
+        origins: &[ORIGIN, ELSEWHERE],
         classify,
         next: linked_page,
     };
@@ -523,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn pages_are_followed_only_on_the_origin() {
+    fn pages_are_followed_only_on_the_origin_of_the_first() {
         let next: Answer = (
             200,
             &[(
@@ -723,7 +732,8 @@ mod tests {
     fn a_server_signed_by_another_authority_is_read_only_with_it_in_the_file() {
         let (origin, server) = serve(2);
         let url = format!("{origin}/things");
-        let fetch = |roots: &Roots| client(origin, None, Vec::new(), &[], &[], roots)(&url);
+        let origins = Box::leak(Box::new([origin]));
+        let fetch = |roots: &Roots| client(origins, None, Vec::new(), &[], &[], roots)(&url);
 
         let unset = Roots::from_variable(None).unwrap();
         let refused = fetch(&unset).unwrap_err().to_string();

@@ -6,8 +6,9 @@
 //! returned for a public project on 2026-11-24. the vote thread follows the
 //! earlier azure devops collector. the comparisons of two commits are cut down
 //! from what it returned for public projects on 2026-12-26, and the lists of a
-//! folder from 2026-12-27. the work item bodies and the folders with modes are
-//! written from the api's description and were not read from a live server.
+//! folder from 2026-12-27. the deployments are cut down from its answers for
+//! public projects on 2026-12-28. the work item bodies and the folders with modes
+//! are written from the api's description and were not read from a live server.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -39,6 +40,7 @@ const COMPLETED: &str = "git/pullrequests?searchCriteria.status=completed&search
 const THREADS: &str =
     "git/repositories/2459d599-fdb2-4d28-9810-daeec061cf90/pullRequests/12/threads?api-version=7.1";
 const POLICIES: &str = "git/policy/configurations?repositoryId=2459d599-fdb2-4d28-9810-daeec061cf90&refName=refs%2Fheads%2Fmain&%24top=100&api-version=7.1";
+const DEPLOYMENTS: &str = "https://vsrm.dev.azure.com/example/platform/_apis/release/deployments?minModifiedTime=2026-01-01T00%3A00%3A00Z&queryOrder=ascending&%24top=100&api-version=7.1";
 
 const DEFINITION: &str = r"
 process: security tickets
@@ -162,6 +164,7 @@ fn project(approver: u64) -> Responses {
                 r#"{{"count":1,"value":[{{"id":34,"rev":4,"fields":{{"System.Title":"t"}},"relations":[{{"rel":"System.LinkTypes.Hierarchy-Reverse","url":"{BASE}/wit/workItems/30","attributes":{{"name":"Parent"}}}},{{"rel":"ArtifactLink","url":"vstfs:///Git/PullRequestId/{PROJECT_ID}%2f{REPOSITORY_ID}%2f12","attributes":{{"name":"Pull Request"}}}}]}}]}}"#
             )),
         ),
+        (DEPLOYMENTS.to_owned(), listed(&[])),
     ])
 }
 
@@ -197,7 +200,8 @@ fn outcomes(collection: &Collection) -> Vec<&'static str> {
 #[test]
 fn a_project_is_read_with_its_work_items_and_pull_requests() {
     let (collection, transcripts) = collect(&project(3));
-    assert_eq!(collection.gaps(), 0);
+    // it has no classic release.
+    assert_eq!(collection.gaps(), 1);
     let derived = &collection.contents.derived;
     let state =
         |name: &str, aspect: &str| summary(collection.statement_about(name, aspect).unwrap());
@@ -1966,4 +1970,552 @@ fn files_are_unknown_when_the_two_lists_name_different_commits() {
         record::store(state.path(), &collection, &transcripts).unwrap();
         assert_eq!(verify::verify(state.path()).unwrap().not_recomputed, []);
     }
+}
+
+/// a page of a list.
+fn listed(items: &[Value]) -> (u16, String) {
+    let page = json!({ "count": items.len(), "value": items });
+    (200, page.to_string())
+}
+
+/// someone of this kind, as azure devops marks them.
+fn identity(id: u64, kind: &str) -> Value {
+    let mut identity = serde_json::from_str::<Value>(&user(id)).unwrap();
+    identity["descriptor"] = format!("{kind}.NmYwNDMxYzk").into();
+    identity
+}
+
+fn person(id: u64) -> Value {
+    identity(id, "aad")
+}
+
+/// who starts a stage after the one before it, and turns down an approval
+/// nobody gave in time.
+fn service() -> Value {
+    json!({
+        "id": "0000000d-0000-8888-8000-000000000000",
+        "displayName": "Microsoft.VisualStudio.Services.ReleaseManagement",
+        "uniqueName": null,
+        "descriptor": "s2s.MDAwMDAwMGQ",
+    })
+}
+
+/// the entry azure devops writes where nobody has to approve.
+fn automated() -> Value {
+    json!({
+        "id": 1, "status": "approved", "isAutomated": true, "comments": "",
+        "createdOn": "2026-03-10T11:55:02.633Z", "modifiedOn": "2026-03-10T11:55:02.64Z",
+    })
+}
+
+/// an approval a team was asked for, and who answered.
+fn asked(id: u64, status: &str, by: &Value) -> Value {
+    let mut approval = json!({
+        "id": id, "status": status, "isAutomated": false, "comments": "",
+        "approver": {"id": "9", "displayName": "release team", "uniqueName": null, "isContainer": true},
+        "createdOn": "2026-03-10T11:55:02.633Z", "modifiedOn": "2026-03-10T19:43:19.257Z",
+    });
+    if !by.is_null() {
+        approval["approvedBy"] = by.clone();
+    }
+    approval
+}
+
+/// a deployment for user 2 that ran without anybody having to approve it.
+fn deployment(id: u64) -> Value {
+    json!({
+        "id": id, "attempt": 1, "reason": "automated",
+        "deploymentStatus": "succeeded", "operationStatus": "Approved",
+        "requestedBy": service(), "requestedFor": person(2),
+        "queuedOn": "2026-03-10T11:55:02.05Z",
+        "startedOn": "2026-03-10T19:43:28.183Z",
+        "completedOn": "2026-03-10T19:44:02.56Z",
+        "releaseDefinition": {"id": 3, "name": "deploy the service"},
+        "releaseEnvironment": {"id": 360, "name": "Production"},
+        "release": {"id": 208, "name": "Release-38", "artifacts": [{
+            "type": "Build", "alias": "_service",
+            "definitionReference": {
+                "repository": {"id": REPOSITORY_ID, "name": "service"},
+                "repository.provider": {"id": "TfsGit", "name": null},
+                "branch": {"id": "refs/heads/main", "name": "refs/heads/main"},
+                "sourceVersion": {"id": ONTO, "name": null},
+                "version": {"id": "28651", "name": "20260310.1"},
+            },
+        }]},
+        "preDeployApprovals": [automated()],
+        "postDeployApprovals": [automated()],
+    })
+}
+
+/// the same, asked about before it could run.
+fn gated(id: u64, approvals: &[Value]) -> Value {
+    let mut deployment = deployment(id);
+    deployment["preDeployApprovals"] = approvals.into();
+    deployment
+}
+
+/// the same, when it had not started and azure devops gave it this status.
+fn unstarted(status: &str, approvals: &[Value]) -> Value {
+    let mut deployment = gated(20, approvals);
+    for (field, value) in [
+        ("deploymentStatus", "notDeployed"),
+        ("operationStatus", status),
+        ("startedOn", "0001-01-01T00:00:00"),
+        ("completedOn", "0001-01-01T00:00:00"),
+    ] {
+        deployment[field] = value.into();
+    }
+    deployment
+}
+
+/// a project with these deployments.
+fn deploying(deployments: &[Value]) -> (Collection, Vec<Transcript>) {
+    let mut responses = project(3);
+    responses.insert(DEPLOYMENTS.to_owned(), listed(deployments));
+    collect(&responses)
+}
+
+const DEPLOYMENT: &str = "azure:example/platform deployment 20 of Release-38 to Production";
+const APPROVED: &str = "process: p\nitems:\n  kind: deployment\n  label: Production\nsteps:\n  - name: approved\n    event: approval\n  - name: by someone else\n    event: approval\n    by: someone else\n";
+
+/// what each deployment is called and what comes of `definition`.
+fn judged(definition: &str, collection: &Collection) -> Vec<(String, Vec<Outcome>)> {
+    let report = process::check(&load(definition), collection, &[]).unwrap();
+    let rows = report.rows.into_iter();
+    rows.map(|row| (row.item, row.outcomes)).collect()
+}
+
+#[test]
+fn a_deployment_is_approved_by_someone_else_than_the_one_it_was_requested_for() {
+    let broken = |by: &str| Outcome::Broken(format!("deployed without approval{by}"));
+    let unapproved = || [broken(""), broken(" by someone else")];
+    let both = |outcome: Outcome| [outcome.clone(), outcome];
+    let nobody = Value::Null;
+    let approved = |by: u64| asked(5, "approved", &person(by));
+    let with = |field: &str, value: Value| {
+        let mut deployment = deployment(20);
+        deployment[field] = value;
+        deployment
+    };
+    for (case, deployment, expected) in [
+        (
+            "someone else approved it",
+            gated(20, &[approved(3)]),
+            both(Outcome::Kept),
+        ),
+        (
+            "the one it was requested for approved it",
+            gated(20, &[approved(2)]),
+            [Outcome::Kept, broken(" by someone else")],
+        ),
+        (
+            "one of the two people asked approved it",
+            gated(20, &[asked(6, "skipped", &nobody), approved(3)]),
+            both(Outcome::Kept),
+        ),
+        ("nobody had to approve it", deployment(20), unapproved()),
+        (
+            "azure devops skipped its approval",
+            gated(20, &[asked(5, "skipped", &nobody)]),
+            unapproved(),
+        ),
+        (
+            "it was approved only after it ran",
+            with("postDeployApprovals", json!([approved(3)])),
+            unapproved(),
+        ),
+        (
+            "azure devops doesn't list its approvals",
+            with("preDeployApprovals", nobody.clone()),
+            both(Outcome::CannotTell(format!(
+                "whether {DEPLOYMENT} had a approval could not be read (azure devops' answer lists no approvals)"
+            ))),
+        ),
+    ] {
+        let found = judged(APPROVED, &deploying(&[deployment]).0);
+        assert_eq!(found, [(DEPLOYMENT.to_owned(), expected.to_vec())], "{case}");
+    }
+}
+
+/// a deployment requested for one account and approved by others.
+fn made_for(creator: &Value, approvers: &[&Value]) -> (Collection, Vec<Transcript>) {
+    let approvals = (5..).zip(approvers);
+    let approvals = approvals.map(|(id, by)| asked(id, "approved", by));
+    let mut deployment = gated(20, &approvals.collect::<Vec<_>>());
+    deployment["requestedFor"] = creator.clone();
+    deploying(&[deployment])
+}
+
+#[test]
+fn an_approval_is_not_known_to_be_someone_elses_when_a_service_is_named() {
+    let [creator, alice, bob, carol] = [2, 3, 4, 5].map(person);
+    let (github, repeated) = (identity(8, "svc"), service());
+    let unnamed =
+        |whom: &str| Outcome::CannotTell(format!("the source does not name {whom} {DEPLOYMENT}"));
+    let who_created = || unnamed("the person who created");
+    let who_approved = || unnamed("a person for every approval of");
+    let without = |what: &str| Outcome::Broken(format!("deployed without {what}"));
+    let says = |step: &str, creator: &Value, approvers: &[&Value]| {
+        let step =
+            format!("process: p\nitems: {{kind: deployment}}\nsteps: [{{name: s, {step}}}]\n");
+        judged(&step, &made_for(creator, approvers).0)[0].1[0].clone()
+    };
+    let someone = "event: approval, by: someone else";
+    let two = "event: approval, by: someone else, at least: 2";
+    let listed = "event: approval, by: [user3@example.org]";
+    let person = "event: approval, by: another person";
+    let any_two = "event: approval, at least: 2";
+    for (step, creator, approvers, expected) in [
+        ("event: approval", &github, vec![&alice], Outcome::Kept),
+        (someone, &github, vec![&alice], who_created()),
+        (
+            someone,
+            &github,
+            vec![],
+            without("approval by someone else"),
+        ),
+        (
+            two,
+            &github,
+            vec![&alice],
+            without("approval by someone else (2 needed)"),
+        ),
+        (someone, &github, vec![&alice, &bob], Outcome::Kept),
+        (someone, &github, vec![&alice, &repeated], who_created()),
+        (two, &github, vec![&alice, &bob], who_created()),
+        (two, &github, vec![&alice, &bob, &carol], Outcome::Kept),
+        (listed, &github, vec![&alice], who_created()),
+        (listed, &github, vec![&alice, &bob], who_created()),
+        (
+            listed,
+            &github,
+            vec![&bob],
+            without("approval by user3@example.org"),
+        ),
+        (person, &github, vec![&alice], who_created()),
+        ("event: deployed", &github, vec![&alice], Outcome::Kept),
+        (
+            "event: deployed, by: someone else",
+            &github,
+            vec![&alice],
+            without("deployed by someone else"),
+        ),
+        (any_two, &github, vec![&alice, &bob], Outcome::Kept),
+        (someone, &github, vec![&repeated], who_approved()),
+        ("event: approval", &creator, vec![&repeated], Outcome::Kept),
+        (any_two, &creator, vec![&repeated, &alice], who_approved()),
+        (
+            any_two,
+            &creator,
+            vec![&repeated, &repeated],
+            who_approved(),
+        ),
+        (someone, &creator, vec![&repeated], who_approved()),
+        (someone, &creator, vec![&repeated, &creator], who_approved()),
+        (someone, &creator, vec![&repeated, &alice], Outcome::Kept),
+        (
+            two,
+            &creator,
+            vec![&repeated],
+            without("approval by someone else (2 needed)"),
+        ),
+        (two, &creator, vec![&repeated, &alice], who_approved()),
+        (listed, &creator, vec![&repeated], who_approved()),
+        (person, &creator, vec![&repeated], who_approved()),
+    ] {
+        let found = says(step, creator, &approvers);
+        assert_eq!(found, expected, "{step} for {creator} by {approvers:?}");
+    }
+
+    let undescribed = serde_json::from_str(&user(8)).unwrap();
+    for creator in [
+        service(),
+        identity(8, "aadsp"),
+        identity(8, "vssgp"),
+        undescribed,
+        Value::Null,
+    ] {
+        assert_eq!(
+            says(someone, &creator, &[&alice]),
+            who_created(),
+            "{creator}"
+        );
+    }
+    for creator in [identity(8, "msa"), identity(8, "bnd")] {
+        assert_eq!(
+            says(someone, &creator, &[&alice]),
+            Outcome::Kept,
+            "{creator}"
+        );
+    }
+}
+
+#[test]
+fn a_service_is_recorded_by_its_name_and_not_as_who_acted() {
+    let made = made_for(&identity(8, "svc"), &[&service()]);
+    let derived = &made.0.contents.derived;
+    let uid = format!("dev.azure.com/deployment/{PROJECT_ID}/20");
+    let statement = derived.statement(&uid, aspect::DEPLOYMENT).unwrap();
+    let value = statement.reading.value().unwrap();
+    assert_eq!(value["creator"], "user8@example.org");
+    assert_eq!(value["reviews"][0]["user"], service()["displayName"]);
+    let mut acted = derived.relations.iter();
+    assert!(!acted.any(|link| link.kind == relation::BY && link.from.contains("deploy")));
+    verified(&made);
+}
+
+#[test]
+fn a_deployment_that_did_not_start_is_judged_by_its_status() {
+    let waiting = || Outcome::Pending("it was still waiting to run when it was read".into());
+    let ended =
+        |status: &str| Outcome::NotApplicable(format!("it never ran: its status is {status}"));
+    let unknown = |status: &str| {
+        Outcome::CannotTell(format!(
+            "whether it ran is not known (its status is notDeployed and {status})"
+        ))
+    };
+    for (status, expected) in [
+        ("Pending", waiting()),
+        ("queuedForAgent", waiting()),
+        ("QueuedForPipeline", waiting()),
+        ("Queued", waiting()),
+        ("Scheduled", waiting()),
+        ("Deferred", waiting()),
+        ("EvaluatingGates", waiting()),
+        ("ManualInterventionPending", waiting()),
+        ("Rejected", ended("Rejected")),
+        ("Canceled", ended("Canceled")),
+        ("gateFailed", ended("gateFailed")),
+        ("PhaseFailed", ended("PhaseFailed")),
+        ("PhaseCanceled", ended("PhaseCanceled")),
+        ("Approved", unknown("Approved")),
+        ("Undefined", unknown("Undefined")),
+        ("Frozen", unknown("Frozen")),
+    ] {
+        // neither an approval nor a start changes what `notDeployed` says.
+        let approved = unstarted(status, &[asked(5, "approved", &person(3))]);
+        let mut started = approved.clone();
+        started["startedOn"] = "2026-03-10T19:43:28.183Z".into();
+        let asked = unstarted(status, &[asked(5, "pending", &Value::Null)]);
+        for deployment in [asked, approved, started] {
+            let found = judged(APPROVED, &deploying(&[deployment]).0);
+            let expected = vec![expected.clone(), expected.clone()];
+            assert_eq!(found, [(DEPLOYMENT.to_owned(), expected)], "{status}");
+        }
+    }
+}
+
+#[test]
+fn the_deployments_of_the_period_are_listed_with_their_own_approvals() {
+    let made = |id: u64, at: &str, attempt: u64, approvals: &[Value]| {
+        let mut deployment = gated(id, approvals);
+        deployment["queuedOn"] = at.into();
+        deployment["attempt"] = attempt.into();
+        deployment
+    };
+    let approved = [asked(5, "approved", &person(3))];
+    let mut responses = project(3);
+    responses.insert(
+        DEPLOYMENTS.to_owned(),
+        listed(&[
+            made(19, "2025-12-31T23:59:59.9Z", 1, &approved),
+            made(21, "2026-03-11T10:00:00Z", 2, &[automated()]),
+            made(20, "2026-03-10T10:00:00Z", 1, &approved),
+        ]),
+    );
+    let last = [
+        made(22, "2026-01-01T00:00:00Z", 1, &approved),
+        made(23, NOW, 1, &approved),
+    ];
+    let second = format!("{DEPLOYMENTS}&continuationToken=2");
+    responses.insert(second.clone(), listed(&last));
+    let (collection, transcripts) = collect(&responses);
+    let found = judged(APPROVED, &collection);
+    let found = found.iter().map(|(name, outcomes)| {
+        let id = name.split(' ').nth(2).unwrap();
+        (id, outcomes[0].label())
+    });
+    assert_eq!(
+        found.collect::<Vec<_>>(),
+        [("20", "kept"), ("21", "broken"), ("22", "kept")]
+    );
+    verified(&(collection, transcripts));
+
+    // the deployments of a list that wasn't read to its end are not all there are.
+    responses.insert(second, refused());
+    let (collection, _) = collect(&responses);
+    let report = process::check(&load(APPROVED), &collection, &[]).unwrap();
+    assert_eq!(
+        report.selected.unwrap_err(),
+        format!("the deployments could not be read ({REFUSED})")
+    );
+}
+
+#[test]
+fn a_deployment_is_recorded_with_its_release_approvals_and_commit() {
+    let approvals = [
+        asked(5, "skipped", &Value::Null),
+        asked(6, "approved", &person(3)),
+    ];
+    let made = deploying(&[gated(20, &approvals)]);
+    let derived = &made.0.contents.derived;
+    let uid = format!("dev.azure.com/deployment/{PROJECT_ID}/20");
+    let uid = uid.as_str();
+    let value = |aspect: &str| {
+        let statement = derived.statement(uid, aspect).unwrap();
+        statement.reading.value().unwrap().clone()
+    };
+    let review = |state: &str, user: Value| {
+        json!({
+            "state": state, "user": user, "comment": "", "asked": "release team",
+            "asked_at": "2026-03-10T11:55:02.633Z", "changed_at": "2026-03-10T19:43:19.257Z",
+        })
+    };
+    assert_eq!(
+        value(aspect::DEPLOYMENT),
+        json!({
+            "id": 20, "environment": "Production", "labels": ["Production"],
+            "release": {"id": 208, "name": "Release-38", "definition": "deploy the service"},
+            "attempt": 1,
+            "artifacts": [{
+                "type": "Build", "alias": "_service", "repository": "service",
+                "ref": "refs/heads/main", "sha": ONTO, "build": "28651",
+            }],
+            "created_at": "2026-03-10T11:55:02.050Z",
+            "creator": "user2@example.org",
+            "requested_by": "Microsoft.VisualStudio.Services.ReleaseManagement",
+            "reason": "automated",
+            "started_at": "2026-03-10T19:43:28.183Z",
+            "completed_at": "2026-03-10T19:44:02.560Z",
+            "deployment_status": "succeeded", "operation_status": "Approved",
+            "held_back": null,
+            "reviews": [review("skipped", Value::Null), review("approved", "user3@example.org".into())],
+        })
+    );
+    let happened = derived.entities.iter().filter(|entity| {
+        entity.parent.as_deref() == Some(uid) && entity.class == divinate::model::Class::Event
+    });
+    let happened = happened.map(|event| {
+        let who = derived.relations.iter().find(|link| link.from == event.uid);
+        (
+            event.kind.as_str(),
+            event.occurred_at.as_deref().unwrap(),
+            derived.name(&who.unwrap().to),
+        )
+    });
+    assert_eq!(
+        happened.collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            (
+                event::DEPLOYED,
+                "2026-03-10T11:55:02.050Z",
+                "azure:user2@example.org"
+            ),
+            (
+                event::APPROVAL,
+                "2026-03-10T19:43:19.257Z",
+                "azure:user3@example.org"
+            ),
+        ])
+    );
+    verified(&made);
+}
+
+#[test]
+fn the_commit_of_a_deployment_is_the_one_its_release_names() {
+    let made_of = |artifacts: Value| {
+        let mut deployment = deployment(20);
+        deployment["release"]["artifacts"] = artifacts;
+        deployment
+    };
+    let build = |sha: &str| {
+        let mut artifact = deployment(20)["release"]["artifacts"][0].clone();
+        artifact["definitionReference"]["sourceVersion"]["id"] = sha.into();
+        artifact
+    };
+    let of = |kind: &str| {
+        json!({"type": kind, "alias": "_config", "definitionReference": {
+            "definition": {"id": REPOSITORY_ID, "name": "service"},
+            "version": {"id": ONTO, "name": "0123456"},
+        }})
+    };
+    let uncompared = format!("no protected branch is known to hold commit {ONTO}, and a branch may be missing (it was not compared with any branch)");
+    let unknown = |why: &str| format!("its commit is not known ({why})");
+    for (case, artifacts, expected) in [
+        ("a build", json!([build(ONTO)]), uncompared.clone()),
+        ("a repository", json!([of("Git")]), uncompared.clone()),
+        (
+            "two artifacts of one commit",
+            json!([build(ONTO), of("Git")]),
+            uncompared,
+        ),
+        (
+            "two artifacts of two commits",
+            json!([build(ONTO), build(&"9".repeat(40))]),
+            unknown("the artifacts of its release name more than one commit"),
+        ),
+        (
+            "an artifact without a commit",
+            json!([build(ONTO), build("1.2.3")]),
+            unknown("an artifact of its release names no commit"),
+        ),
+        (
+            "no artifact",
+            json!([]),
+            unknown("its release has no artifact"),
+        ),
+    ] {
+        let (collection, _) = deploying(&[made_of(artifacts)]);
+        let found = judged(
+            "process: p\nitems:\n  kind: deployment\nsteps:\n  - name: c\n    commit: on a protected branch\n",
+            &collection,
+        );
+        assert_eq!(found[0].1, [Outcome::CannotTell(expected)], "{case}");
+        // none of these is something that could not be read.
+        assert_eq!(collection.gaps(), 0, "{case}");
+    }
+}
+
+#[test]
+fn a_list_of_deployments_says_what_it_leaves_out() {
+    let about = |made: &(Collection, Vec<Transcript>)| {
+        let statement = made
+            .0
+            .statement_about("azure:example/platform", aspect::DEPLOYMENTS);
+        let statement = statement.unwrap();
+        (
+            summary(statement),
+            statement.note.clone().unwrap_or_default(),
+        )
+    };
+    let made = deploying(&[deployment(20)]);
+    let (listed, note) = about(&made);
+    assert_eq!(listed, "1 deployment");
+    assert!(note.contains("not those of yaml pipelines"), "{note}");
+    assert!(note.contains("a release it has deleted"), "{note}");
+    let report = process::check(&load(APPROVED), &made.0, &[]).unwrap();
+    assert!(process::render(&report).contains(&format!("note: deployments: {note}")));
+
+    // a project without classic releases may deploy with yaml pipelines.
+    let mut before = deployment(20);
+    before["queuedOn"] = "2025-12-31T23:59:59Z".into();
+    for deployments in [vec![], vec![before]] {
+        let made = deploying(&deployments);
+        let unlisted = "azure devops lists no deployment of a classic release in the period, and those of yaml pipelines are not read";
+        assert_eq!(about(&made), (format!("gap: {unlisted}"), String::new()));
+        let report = process::check(&load(APPROVED), &made.0, &[]).unwrap();
+        assert_eq!(
+            report.selected.unwrap_err(),
+            format!("the deployments could not be read ({unlisted})")
+        );
+        verified(&made);
+    }
+
+    // a token that may not read releases costs nothing else.
+    let mut responses = project(3);
+    responses.insert(DEPLOYMENTS.to_owned(), refused());
+    let refused = collect(&responses);
+    assert_eq!(about(&refused), (format!("gap: {REFUSED}"), String::new()));
+    assert_eq!(refused.0.gaps(), 1);
+    assert_eq!(outcomes(&refused.0), ["kept", "kept", "kept"]);
 }

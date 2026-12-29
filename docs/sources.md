@@ -16,7 +16,7 @@ own name:
 | `github:acme` | the organisation, its repositories, and the settings of each default branch |
 | `gitlab:acme/shop` | the project, its branches’ settings, and its issues, merge requests, and releases |
 | `gitlab:acme` | the group, the projects in it and in its subgroups, and the settings of each default branch |
-| `azure:acme/shop` | the project, its repositories and their branch policies, its work items, and its pull requests |
+| `azure:acme/shop` | the project, its repositories and their branch policies, its work items, its pull requests, and the deployments of its classic releases |
 | `azure:acme` | the organisation, its projects and repositories, and the policies of each default branch |
 
 collecting a single repository gives you everything, including the tickets and
@@ -29,8 +29,9 @@ it as a group first.
 `github:acme` has to be an organisation, and `gitlab:acme` a group. for the
 account of a single person, collect each repository on its own.
 
-divinate talks to `api.github.com`, `gitlab.com`, and `dev.azure.com`, and to no
-server you run yourself.
+divinate talks to `api.github.com`, `gitlab.com`, `dev.azure.com`, and
+`vsrm.dev.azure.com`, where azure devops keeps classic releases, and to no server
+you run yourself.
 
 ## every repository of an organisation
 
@@ -130,7 +131,7 @@ divinate uses the same words on every platform. this is what they stand for:
 | attestations of attached files | artifact attestations | not read | not read |
 | the commit a release was made from | the release’s tag, a comparison with each branch read, and for some the list of protected branches and a comparison with those | the list of releases, the merge base with each branch read, and for some the list of branches that hold it | not read |
 | the run that built an attached file | the workflow run the file’s provenance names | the pipeline that uploaded it to a package | not read |
-| deployments | deployments, their statuses, and the reviews of the run that made each one | not read | not read |
+| deployments | deployments, their statuses, and the reviews of the run that made each one | not read | the deployments of classic releases and their approvals, but not those of yaml pipelines |
 | findings | code scanning, dependabot, and secret scanning alerts | not read | not read |
 
 divinate reads the settings and the updates of the default branch, and of every
@@ -361,11 +362,15 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   --query accessToken --output tsv
 ```
 
-- **permissions.** the token has to be able to read the project, its code, and
-  its work items. what it can’t read is a gap. without a token that can be a lot,
-  such as the policies and the work items of a public project.
-- **projects and repositories.** a project has the work items, and its
-  repositories have the pull requests. `azure:acme/shop` reads both.
+- **permissions.** the token has to be able to read the project, its code, its
+  work items, and its releases. for the releases, a personal access token needs
+  the scope `Release (read)`. without that scope the deployments are a gap, and
+  everything else is read. what a token can’t read is always a gap. without a
+  token that can be a lot, such as the policies and the work items of a public
+  project.
+- **projects and repositories.** a project has the work items and the
+  deployments, and its repositories have the pull requests. `azure:acme/shop`
+  reads all of them.
 - **policies.** `branch rules` lists every policy on the branch, also the ones
   that are optional or switched off. of those that are enabled and blocking, the
   minimum number of reviewers counts for `review policy`, and build and status
@@ -426,5 +431,26 @@ az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 \
   say. so when the branch was updated without a pull request in the period, or
   the pushes or what a completion says couldn’t be read, the `bypasses` row has a
   note, and `without: bypass` is `cannot tell` unless a bypass was found.
+- **deployments.** divinate reads the deployments of a project’s classic
+  releases that were queued in the period, and the approvals each one needed
+  before it could run. a release that goes to the same environment again makes
+  another deployment, with approvals of its own. azure devops starts most
+  deployments itself, one environment after the other, so a deployment counts as
+  made by the person it was requested for. that can also be a service, such as
+  `GitHub`, an application, or a group, and a service can give an approval, too.
+  azure devops doesn’t say which person is behind one, so the record has its name
+  but nobody as the one who acted. where nobody has to approve, azure devops
+  writes an approval of its own, and divinate leaves that out. it also leaves out
+  the approvals after a deployment, which only let the release go on to the next
+  environment. it doesn’t read gates, only that one held a deployment back. this
+  takes one request per hundred deployments changed since the start of the
+  period, so usually one.
+
+  the deployments of yaml pipelines aren’t read, and a note on the `deployments`
+  row says so. when no classic release was deployed in the period, the row is a
+  gap, since the project may deploy with yaml pipelines. azure devops deletes old
+  releases and their deployments with them, often after 30 days, and keeps only
+  the last few of each environment. to have them all, collect more often than
+  that.
 - **account names** are email addresses on azure devops, and they end up in
   `evidence/`. without a token, azure devops only gives display names.

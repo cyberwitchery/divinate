@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use divinate::error::Result;
+use divinate::model::Reading;
 use divinate::process::{self, Outcome};
 use divinate::record::{self, Collection};
 use divinate::source::github::{CHECK_RUNS, STATUSES};
@@ -4077,6 +4078,7 @@ fn each_deployment_of_the_period_is_read_with_its_statuses_run_and_reviews() {
                 {"state": "rejected", "user": "user4", "comment": "rejected by 4"},
                 {"state": "pending", "user": "user5", "comment": "pending by 5"},
             ],
+            "held_back": null,
         })
     );
     let states = |id: u64| value(id)["statuses"].clone();
@@ -4248,10 +4250,24 @@ fn a_deployment_that_never_ran_is_not_judged_by_the_reviews_of_its_run() {
             review("rejected", 3, "production"),
         ])
     };
-    let outcome = |states: &[&str], reviews| {
-        let report = checked_with(APPROVED, &gated(states, reviews));
+    let judged = |collection: &Collection| {
+        let report = checked_with(APPROVED, collection);
         assert_eq!(report.rows.len(), 1);
         report.rows[0].outcomes[0].clone()
+    };
+    let outcome = |states: &[&str], reviews| {
+        let mut collection = gated(states, reviews);
+        let found = judged(&collection);
+        // derivation 27 kept the statuses alone.
+        for statement in &mut collection.contents.derived.statements {
+            if let Reading::Recorded { value, .. } = &mut statement.reading {
+                if statement.aspect == "deployment" {
+                    value.as_object_mut().unwrap().remove("held_back").unwrap();
+                }
+            }
+        }
+        assert_eq!(judged(&collection), found, "{states:?}");
+        found
     };
     let waiting = Outcome::Pending("it was still waiting to run when it was read".into());
     let stopped =

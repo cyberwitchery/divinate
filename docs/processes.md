@@ -46,7 +46,7 @@ each of those items.
 
 | key | meaning |
 |---|---|
-| `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert, on github), `release` (on github and gitlab), or `deployment` (on github) |
+| `kind` | `ticket`, `change` (a pull or merge request), `finding` (a scanner alert, on github), `release` (on github and gitlab), or `deployment` (on github, and of classic releases on azure devops) |
 | `label` | only items with a label matching this pattern, or one of a list of patterns. for a finding, the label is its severity, such as `high`. for a deployment, it is its environment, such as `production`. a release has none |
 | `when` | `opened` picks the items opened in the period, which is the default. for a release that’s when it was published, and for a deployment when it was created. `merged` picks the pull requests merged in it. `open` and `dismissed` pick [findings](#findings) |
 | `into` | only pull requests into this branch. give a branch name, or `default branch` for the default branch of each repository |
@@ -249,7 +249,8 @@ github:cyberwitchery/sbom-diff release v0.11.0  kept           broken
 ...
 ```
 
-azure devops’ releases aren’t read, so there the whole check is `cannot tell`.
+azure devops’ releases aren’t read, only [what they deployed](#deployments), so
+there the whole check is `cannot tell`.
 
 a release also has one event, `published`, so `event: published` with `by:
 [alice, bob]` is `kept` when one of them cut the release. when someone else did,
@@ -303,7 +304,7 @@ steps:
 
 | commit | github | gitlab | azure devops |
 |---|---|---|---|
-| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset, or of another branch github lists as protected | the commit gitlab lists for the release is in the history of a branch that one of the project’s protected branches matches, by its name or a wildcard | not read |
+| `on a protected branch` | the commit the release’s tag points to, or the deployment deployed, is in the history of a branch the collection read whose classic protection says it is protected, or that has at least one rule from a ruleset, or of another branch github lists as protected | the commit gitlab lists for the release is in the history of a branch that one of the project’s protected branches matches, by its name or a wildcard | the commit of a deployment isn’t compared with any branch, so it’s `cannot tell`. releases aren’t read |
 
 the branches read are the default branch and the branches the changes of the
 period go into. on gitlab, only the ones something was merged into count. when
@@ -393,18 +394,18 @@ steps:
 ```
 
 a deployment has two kinds of event: `deployed`, when it was created and by
-whom, and `approval`, one per review of the run that made it that approved its
-environment, by the reviewer. a rejected or pending review is not an approval,
-and nor is a review for another environment. `by` always leaves out whoever
-created the deployment, also with a list of names. that’s right for an approval,
-but it means that a step can’t ask who deployed: `event: deployed` with a `by` is
-always `broken`.
+whom, and `approval`, one per review that approved it, by the reviewer. on
+github, those are the reviews of the run that made it for its environment. a
+rejected or pending review is not an approval, and nor is a review for another
+environment. `by` always leaves out whoever created the deployment, also with a
+list of names. that’s right for an approval, but it means that a step can’t ask
+who deployed: `event: deployed` with a `by` is always `broken`.
 
 | platform | what it reads |
 |---|---|
 | github | each deployment created in the period, its statuses, and the reviews of the run its statuses name |
 | gitlab | not read |
-| azure devops | not read |
+| azure devops | each deployment of a classic release queued in the period, and the approvals it needed before it could run. those of yaml pipelines aren’t read |
 
 the outcomes:
 
@@ -413,9 +414,14 @@ the outcomes:
 - **pending** when the deployment was still waiting to run when it was read.
 - **n/a** when it waited and never ran, for example because a reviewer
   rejected it.
-- **cannot tell** when no status names a run, the statuses name more than one or
-  something that isn’t a github actions run of the repository, the statuses or
-  the run’s reviews couldn’t be read, or the platform doesn’t read deployments.
+- **cannot tell** when, on github, no status names a run, the statuses name more
+  than one or something that isn’t a github actions run of the repository, or the
+  statuses or the run’s reviews couldn’t be read; when divinate doesn’t know the
+  word azure devops has for what became of the deployment; when azure devops
+  names a service and the answer depends on the person behind it; or when the
+  platform doesn’t read deployments. the whole check is `cannot tell` when azure
+  devops lists no deployment of a classic release in the period, since the
+  project may deploy with yaml pipelines.
 
 a review names the run and the environment, not the deployment. when one run
 makes several deployments to the same environment, an approval counts for each
@@ -423,6 +429,20 @@ of them that ran. an approval can also come from an app, such as a custom
 protection rule, and `by: someone else` counts it. `by: another person` leaves
 out an app that github says is a bot, and `by: [alice, bob]` accepts only the
 accounts it names.
+
+on azure devops, an approval counts only for the deployment it was given for. a
+deployment counts as created by the person it was requested for, because azure
+devops itself starts most of them, one environment after the other. where nobody
+has to approve, azure devops writes an approval of its own. that one doesn’t
+count, and nor does an approval given after the deployment ran.
+
+azure devops doesn’t always name a person. most deployments built from a github
+repository are requested for a service, and when azure devops repeats an approval
+from the stage before, a service gives it. the same person may be behind both the
+deployment and its approval, or behind two approvals. so a step with `by` or
+`at least` is `cannot tell` then, unless the answer is the same either way.
+without any approval, for example, it’s still `broken`, and when two different
+people approved, one of them is someone else.
 
 the commit of a deployment can be asked for as for a [release](#releases):
 
@@ -441,10 +461,13 @@ read holds, such as a preview of a pull request or a commit that was never
 merged, is `cannot tell`, since the commit may be on a branch the collection
 didn’t read.
 
-github doesn’t say when a review was given. so a step that puts an approval
-in time, with `within`, `before`, or `after`, is `cannot tell` for a
-deployment that has one, and an approval only counts when the step doesn’t
-ask when.
+github doesn’t say when a review was given. so a step that puts an approval in
+time, with `within`, `before`, or `after`, is `cannot tell` for a deployment
+that has one, and an approval only counts when the step doesn’t ask when. azure
+devops does say when. but there `deployed` is when the deployment was queued,
+before anyone was asked to approve it, so an approval is never `before:
+deployed`. to know how long the approvals took, use a [measure](#numbers) with
+`from: deployed` and `to: approval`.
 
 on cyberwitchery/alembic-sot-plugins, from 2026-09-01, one run per release
 made one deployment to each of three environments, and none of the
