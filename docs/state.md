@@ -74,10 +74,10 @@ entity too, with no statements about it.
 | `uid` | the host, the kind, and the platform’s own id. it stays the same when the thing is renamed, so use it to join. a branch has no id of its own, so its `uid` is made of the repository’s id and its name |
 | `class` | `scope`, `actor`, `work_item`, `event`, `product`, or `rule`. none of the built-in platforms has a `rule` |
 | `kind` | divinate’s word, the same on every platform: `ticket`, `change`, `approval`, ... |
-| `native_kind` | the platform’s word, such as `code scanning alert`. for an actor, `user` is a person’s account, `bot` is a program’s, and `account` is one the platform didn’t say either of. azure devops also has `group`. for an event, it repeats `kind` |
+| `native_kind` | the platform’s word, such as `code scanning alert`. for an actor, `user` is a person’s account, `bot` is a program’s, and `account` is one the platform didn’t say either of. azure devops also has `group`, and gitlab has `ghost`, which stands for every deleted account. for an event, it repeats `kind` |
 | `name` | what `show` prints. a check event has the name of the check, and any other event its `uid` |
 | `parent` | the entity it belongs to. for an event, what it happened to: a ticket, a pull request, a finding, a release, a deployment, or a branch |
-| `occurred_at` | for events, when it happened |
+| `occurred_at` | for events, when it happened. it’s left out when the platform doesn’t say |
 
 a merge is two events, one on the pull request and one on the branch.
 

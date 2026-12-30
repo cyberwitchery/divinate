@@ -263,12 +263,18 @@ back to `GITLAB_TOKEN`.
   external status checks. divinate doesn’t read the results of the external ones,
   so a step with `of: required checks` is `broken` in a project that requires
   them.
-- **reviews.** gitlab only lists the approvals that stand right now. the ones
-  that were given and taken back earlier, and the times commits were added,
-  come from the system notes on the merge request (“approved this merge
-  request”). divinate reads the english notes that gitlab.com writes. it doesn’t
-  read a request for changes, or the note that a push reset the approvals. so an
-  approval that was reset still counts, unless the step says `after: commit`.
+- **reviews.** gitlab only lists the approvals that stand right now, which for a
+  merged merge request are the ones that stood at the merge. the ones that were
+  given and taken back earlier, the requests for changes, and the times commits
+  were added come from the system notes on the merge request (“approved this
+  merge request”, “reset approvals from @alice by pushing to the branch”).
+  divinate reads the english notes that gitlab.com writes. gitlab doesn’t write
+  one every time an approval goes away, so an approval that’s missing from the
+  list doesn’t count either. the record then has an `approval withdrawn` without a
+  time.
+- **deleted accounts.** when an account is deleted, gitlab takes its approvals off
+  the list, and its notes go to one account that all deleted ones share. a step
+  that only such an approval could keep is `cannot tell`.
 - **people and bots.** gitlab says whether an account is a bot’s for whoever
   opened a merge request, but not in its list of approvals. an approver that no
   other response describes is neither, and a step with `by: another person`

@@ -129,8 +129,8 @@ write a number.
 after the last commit before the merge, which catches the pull request that was
 approved and then changed. an approval only counts while it stands: it’s gone
 when the reviewer asks for changes later or takes it back, or when someone
-dismisses it. on gitlab, it’s only gone when the reviewer takes it back, and
-[sources](sources.md#gitlab) says why.
+dismisses it. on gitlab, it’s also gone when a push resets it or someone asks the
+reviewer to review again.
 
 `of: required checks` looks up which checks the branch requires and asks for
 a `check passed` for each of them by name. if the branch requires none, the

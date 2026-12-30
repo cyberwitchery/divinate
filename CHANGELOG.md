@@ -147,6 +147,11 @@ no verdicts.
   request, or on a merge gitlab made from it. one that passed on an earlier
   commit kept a step that asks for `pipeline`. `collect` reads each commit gitlab
   made for a merged results pipeline or a merge train to tell which it was
+- on gitlab, an approval no longer counts once it was reset by a push, its
+  reviewer asked for changes or was asked to review again, or it's gone from
+  gitlab's list of approvals. a step could be `kept` for a merge that nobody's
+  approval stood behind. one that depends on the approval of a deleted account is
+  `cannot tell`
 - on gitlab, count a push to a branch as a merge only when gitlab itself merged a
   merge request into it. a merge that gitlab rebased first was counted as a push,
   so `without: push` was broken without one, and a merge request's commits pushed

@@ -117,8 +117,8 @@ the record also holds everything that happened to each of them:
 | reopened | tickets, changes | it was opened again. the findings of a pack can have it too |
 | dismissed | findings | someone set the alert aside without a fix, or a dependabot rule did, and then nobody is named. a secret that was resolved as a false positive, as “won’t fix”, or as used in tests counts |
 | approval | changes, deployments | a review that approved it, and who gave it. for a deployment, github doesn’t say when |
-| changes requested | changes | a review that asked for changes, and who gave it. gitlab’s aren’t read |
-| approval withdrawn | changes | a reviewer took their approval back, or it was dismissed |
+| changes requested | changes | a review that asked for changes, and who gave it |
+| approval withdrawn | changes | a reviewer took their approval back, or it was dismissed or reset. one without a time, on gitlab, was before the merge if there was one |
 | commit | changes | a commit was added to the pull request |
 | check passed, check failed | changes | a ci check finished. the event has the name of the check. one that was skipped is neither |
 | merge | changes, branches | the pull request was merged |
