@@ -271,7 +271,13 @@ back to `GITLAB_TOKEN`.
   divinate reads the english notes that gitlab.com writes. gitlab doesn’t write
   one every time an approval goes away, so an approval that’s missing from the
   list doesn’t count either. the record then has an `approval withdrawn` without a
-  time.
+  time. when the reviewer approved again after that, the record doesn’t show that
+  the first approval was gone for a while, and a step with `within` may still
+  count it.
+
+  until december 2023, approvals could also be given and taken back after the
+  merge. gitlab wrote a note each time, so divinate knows which ones stood at the
+  merge.
 - **deleted accounts.** when an account is deleted, gitlab takes its approvals off
   the list, and its notes go to one account that all deleted ones share. a step
   that only such an approval could keep is `cannot tell`.

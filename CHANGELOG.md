@@ -152,6 +152,9 @@ no verdicts.
   gitlab's list of approvals. a step could be `kept` for a merge that nobody's
   approval stood behind. one that depends on the approval of a deleted account is
   `cannot tell`
+- with `within`, an approval that came in time still counts when it's taken back
+  after the deadline. the step was `broken`, say because the reviewer asked for
+  changes a week later
 - on gitlab, count a push to a branch as a merge only when gitlab itself merged a
   merge request into it. a merge that gitlab rebased first was counted as a push,
   so `without: push` was broken without one, and a merge request's commits pushed

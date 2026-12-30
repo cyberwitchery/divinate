@@ -299,7 +299,7 @@ to pick, say because its files couldn’t be read, isn’t handed over, and is
 | `kind`, `name` | what it is, and what it’s called in the output |
 | `author` | who opened it. `null` when that isn’t known |
 | `state` | what the item is. a pull request also has `target_branch` and `paths`, and a release has `tag` and `assets`. [state and formats](state.md) shows them |
-| `events` | everything that happened to it, oldest first. the `name` of a check event is the name of the check |
+| `events` | everything that happened to it, oldest first. the `name` of a check event is the name of the check. `at` is `null` when the platform doesn’t say when it was. those events come first, even an `approval withdrawn`, which was after the approval and before the merge |
 | `unread` | which events are missing and why, when a part of them couldn’t be read. `events` is `null` when none of them could |
 | `closed_by` | the pull requests that close it or that the platform links to it, each with its own state and events |
 

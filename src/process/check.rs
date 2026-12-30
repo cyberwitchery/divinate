@@ -1560,14 +1560,12 @@ impl<'a> Index<'a> {
         closed: Option<&str>,
     ) -> Result<Outcome> {
         Ok(if let Some(within) = &step.within {
-            let Some(opened) = events.iter().find(|event| event.kind == event::OPENED) else {
+            let Some((opened, deadline)) = time_given(step, events)? else {
                 return Ok(Outcome::CannotTell(format!(
                     "{} has no recorded opening time",
                     target.name
                 )));
             };
-            let opened = at(opened)?;
-            let deadline = opened + duration(within)?;
             // the event that completes the count is the one that must be in time.
             match needed.checked_sub(1).and_then(|last| matching.get(last)) {
                 _ if needed == 0 => Outcome::Kept,
@@ -1640,14 +1638,17 @@ impl<'a> Index<'a> {
         });
         let author = self.actors.get(target.uid.as_str());
         let actor = |event: &Entity| self.actors.get(event.uid.as_str()).copied();
+        let deadline = time_given(step, events)?.map(|(_, deadline)| deadline);
+        let by_then = |time| deadline.is_none_or(|deadline| time <= deadline);
         // an actor takes an event back with a later one, such as a request
-        // for changes after an approval.
+        // for changes after an approval, but not once the deadline has passed.
         let taken_back = |time: Option<OffsetDateTime>, event: &Entity| {
             let revoking = event::revoked_by(&event.kind);
             actor(event).is_some_and(|who| {
                 timed.iter().any(|(later, other)| {
-                    later.is_some_and(|later| time.is_some_and(|time| later > time))
-                        && revoking.contains(&other.kind.as_str())
+                    later.is_some_and(|later| {
+                        time.is_some_and(|time| later > time) && by_then(later)
+                    }) && revoking.contains(&other.kind.as_str())
                         && actor(other) == Some(who)
                 })
             })
@@ -1711,13 +1712,18 @@ impl<'a> Index<'a> {
         if self.is_a_ghost(who) {
             return None;
         }
+        // what has no time was taken back before the merge, or by now.
+        let merge = events.iter().find(|event| event.kind == event::MERGE);
+        let gone = merge.and_then(|merge| at(merge).ok()).unwrap_or(self.now);
         let withdrawn = events.iter().any(|other| {
             other.occurred_at.is_none()
                 && revoking.contains(&other.kind.as_str())
                 && actor(other) == Some(who)
-        });
+        }) && !at(event).is_ok_and(|given| given >= gone);
+        let deadline = time_given(step, events).ok().flatten();
         match step.before.as_deref() {
             _ if !withdrawn => Some(true),
+            None if deadline.is_some_and(|(_, deadline)| deadline < gone) => None,
             None | Some(event::MERGE) => Some(false),
             Some(_) => None,
         }
@@ -2039,6 +2045,17 @@ fn host(entity: &Entity) -> &str {
 
 fn at(event: &Entity) -> Result<OffsetDateTime> {
     parse_time(event.occurred_at.as_deref().unwrap_or_default())
+}
+
+/// when an item was opened, and when the time a step gives with `within` is over.
+/// `None` when the step gives none or the record does not say when it was opened.
+fn time_given(step: &Step, events: &[&Entity]) -> Result<Option<(OffsetDateTime, OffsetDateTime)>> {
+    let opened = events.iter().find(|event| event.kind == event::OPENED);
+    let (Some(within), Some(opened)) = (&step.within, opened) else {
+        return Ok(None);
+    };
+    let opened = at(opened)?;
+    Ok(Some((opened, opened + duration(within)?)))
 }
 
 /// an outcome, or why it cannot be told.

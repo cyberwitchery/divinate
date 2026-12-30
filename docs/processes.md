@@ -132,6 +132,13 @@ when the reviewer asks for changes later or takes it back, or when someone
 dismisses it. on gitlab, it’s also gone when a push resets it or someone asks the
 reviewer to review again.
 
+with `within`, an approval counts when it came in time and still stood at the
+deadline. the step stays `kept` when a push resets the approval later or the
+reviewer asks for changes. on github, an approval that was dismissed never
+counts, not even when that was after the deadline. with `after: commit`, the
+approval also has to come after the last commit, even if that commit came after
+the deadline.
+
 `of: required checks` looks up which checks the branch requires and asks for
 a `check passed` for each of them by name. if the branch requires none, the
 step is `n/a`. it can’t be combined with `within` or `at least`. some required

@@ -441,13 +441,22 @@ fn approvals(change: &Value, notes: &[Value], list: &[Value], events: &mut Vec<H
             }
         }
     }
+    let merged = events
+        .iter()
+        .find(|event| event.kind == event::MERGE)
+        .and_then(|merge| moment(merge.at.as_deref()));
+    // until december 2023, approvals could be given and taken back after the merge.
+    let before_merge = |at: &_| merged.is_none_or(|merged| *at < merged);
     let mut standing = BTreeSet::new();
     for approval in listed {
         let Some(by) = actor(&approval["user"]) else {
             continue;
         };
-        standing.insert(by.id.clone());
-        if let Some(given) = approval["approved_at"].as_str() {
+        let given = approval["approved_at"].as_str();
+        if moment(given).as_ref().is_none_or(before_merge) {
+            standing.insert(by.id.clone());
+        }
+        if let Some(given) = given {
             // gitlab writes the note of an approval later than it was given.
             events.retain(|event| {
                 event.kind != event::APPROVAL
@@ -458,10 +467,6 @@ fn approvals(change: &Value, notes: &[Value], list: &[Value], events: &mut Vec<H
             events.push(Happened::new(event::APPROVAL, id, given).by(Some(by)));
         }
     }
-    let merged = events
-        .iter()
-        .find(|event| event.kind == event::MERGE)
-        .and_then(|merge| moment(merge.at.as_deref()));
     for by in approvers.into_values().filter_map(actor) {
         if by.native_kind == account::GHOST || standing.contains(&by.id) {
             continue;
@@ -474,10 +479,16 @@ fn approvals(change: &Value, notes: &[Value], list: &[Value], events: &mut Vec<H
                 .filter_map(|event| moment(event.at.as_deref()))
                 .collect::<Vec<_>>()
         };
-        let given = times(&[event::APPROVAL]).into_iter().max();
-        let told = times(event::revoked_by(event::APPROVAL))
+        let given = times(&[event::APPROVAL]);
+        let Some(newest) = given.iter().copied().filter(before_merge).max() else {
+            continue;
+        };
+        let again = given.into_iter().filter(|at| *at > newest).min();
+        let asked = times(&[event::CHANGES_REQUESTED]);
+        let told = times(&[event::APPROVAL_WITHDRAWN])
             .into_iter()
-            .any(|taken| Some(taken) > given && merged.is_none_or(|merged| taken < merged));
+            .chain(asked.into_iter().filter(before_merge))
+            .any(|taken| taken > newest && again.is_none_or(|again| taken < again));
         if !told {
             let id = format!("withdrawn/{}/{}", change["id"], by.id);
             events.push(Happened::untimed(event::APPROVAL_WITHDRAWN, id).by(Some(by)));
