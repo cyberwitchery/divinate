@@ -43,7 +43,12 @@ steps:
 type Responses = BTreeMap<String, (u16, String)>;
 
 fn user(id: u64) -> String {
-    format!(r#"{{"id":{id},"username":"user{id}"}}"#)
+    let name = match id {
+        1_243_277 => "ghost1".into(),
+        6768 => "ghost".into(),
+        _ => format!("user{id}"),
+    };
+    format!(r#"{{"id":{id},"username":"{name}"}}"#)
 }
 
 /// a project with one security issue, answered, closed, and closed by a merge
@@ -357,6 +362,232 @@ fn approvals_over_time_come_from_the_notes_gitlab_keeps() {
         .collect::<Vec<_>>();
     // and the approval that was taken back is not a second approval.
     assert_eq!(labels, ["broken", "broken"]);
+}
+
+/// `hour` hours into 2026-03-18, as gitlab writes it.
+fn hour(hour: u64) -> String {
+    format!("2026-03-{}T{:02}:00:00.000Z", 18 + hour / 24, hour % 24)
+}
+
+/// a note such as `10 4 approves`: the hour, the account, and what it did.
+fn note(short: &str) -> String {
+    let words = short.trim().splitn(4, ' ').collect::<Vec<_>>();
+    let (at, by) = (words[0].parse().unwrap(), words[1].parse().unwrap());
+    let body = match words[2..] {
+        ["approves"] => "approved this merge request".into(),
+        ["unapproves"] => "unapproved this merge request".into(),
+        ["asks"] => "requested changes".into(),
+        ["commits"] => "added 1 commit".into(),
+        ["again", name] => format!("requested review from {name} and removed approval"),
+        ["resets" | "quotes", names] => {
+            format!("reset approvals from {names} by pushing to the branch")
+        }
+        _ => panic!("{short}"),
+    };
+    format!(
+        r#"{{"id":{},"system":{},"body":"{body}","author":{},"created_at":"{}"}}"#,
+        at * 10_000_000 + by,
+        words[2] != "quotes",
+        user(by),
+        hour(at)
+    )
+}
+
+/// merge request 2 with these notes and the approvals gitlab lists, as `10 4` for
+/// one of account 4. user 2 closed a merged one at 12, opened it again at 13, and
+/// merged it at 36.
+fn recorded(state: &str, notes: &str, listed: &str) -> Collection {
+    let each = |list: &str, one: &dyn Fn(&str) -> String| {
+        let list = list.split(';').map(str::trim).filter(|one| !one.is_empty());
+        list.map(one).collect::<Vec<_>>().join(",")
+    };
+    let approval = |short: &str| {
+        let (at, by) = short.split_once(' ').unwrap();
+        let (at, by) = (hour(at.parse().unwrap()), user(by.parse().unwrap()));
+        format!(r#"{{"user":{by},"approved_at":"{at}"}}"#)
+    };
+    let happened = |short: &str| {
+        let (at, state) = short.split_once(' ').unwrap();
+        let (by, time) = (user(2), hour(at.parse().unwrap()));
+        format!(r#"{{"id":{at},"state":"{state}","user":{by},"created_at":"{time}"}}"#)
+    };
+    let states = match state {
+        "opened" => "",
+        "closed" => "12 closed",
+        _ => "12 closed; 13 reopened; 36 merged",
+    };
+    let mut responses = project(3);
+    if state != "merged" {
+        for (url, answer) in &mut responses {
+            if url.contains("state=merged") || url.contains("action=pushed") {
+                answer.1 = "[]".into();
+            }
+            answer.1 = answer
+                .1
+                .replace(r#""state":"merged""#, &format!(r#""state":"{state}""#))
+                .replace(
+                    r#""merged_at":"2026-03-19T12:00:00.000Z""#,
+                    r#""merged_at":null"#,
+                );
+        }
+    }
+    for (what, answer) in [
+        (
+            "notes?sort=asc&per_page=100",
+            format!("[{}]", each(notes, &note)),
+        ),
+        (
+            "resource_state_events?per_page=100",
+            format!("[{}]", each(states, &happened)),
+        ),
+        (
+            "approvals",
+            format!(r#"{{"approved_by":[{}]}}"#, each(listed, &approval)),
+        ),
+    ] {
+        let url = format!("{API}/projects/7/merge_requests/2/{what}");
+        assert!(responses.insert(url, (200, answer)).is_some());
+    }
+    collect(&responses).0
+}
+
+/// what a step that asks for an approval makes of such a merge request.
+fn reviewed(step: &str, notes: &str, listed: &str) -> Outcome {
+    let (state, keys) = match step {
+        "merge" => ("merged", "by: someone else\n    before: merge"),
+        "two" => (
+            "merged",
+            "by: someone else\n    at least: 2\n    before: merge",
+        ),
+        "fresh" => (
+            "merged",
+            "by: someone else\n    after: commit\n    before: merge",
+        ),
+        "person" => ("merged", "by: another person\n    before: merge"),
+        "user5" => ("merged", "by: [user5]\n    before: merge"),
+        "close" => ("merged", "by: someone else\n    before: closed"),
+        // opened on 2026-03-02 at 09:00, so 17 days are over at hour 33.
+        "within" => ("merged", "by: someone else\n    within: 17d"),
+        "both" => (
+            "merged",
+            "by: someone else\n    at least: 2\n    within: 17d",
+        ),
+        "pushed" => (
+            "merged",
+            "by: someone else\n    after: commit\n    within: 17d",
+        ),
+        "longer" => ("merged", "by: someone else\n    within: 20d"),
+        "due" => ("opened", "by: someone else\n    within: 30d"),
+        state => (state, "by: someone else"),
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("process.yaml");
+    let text =
+        "process: p\nitems:\n  kind: change\nsteps:\n  - name: reviewed\n    event: approval";
+    fs::write(&path, format!("{text}\n    {keys}\n")).unwrap();
+    let process = process::load(&path).unwrap();
+    let mut report = process::check(&process, &recorded(state, notes, listed), &[]).unwrap();
+    report.rows[0].outcomes.remove(0)
+}
+
+#[test]
+fn an_approval_counts_as_long_as_gitlab_lets_it_stand() {
+    // before the close, only the notes say when an approval was gone. the notes
+    // of deleted accounts are 1243277's, and 6768 is someone called ghost.
+    let table = "
+        it stands                               | merge  | 10 4 approves                                       | 10 4 | kept
+        listed without a note                   | merge  |                                                     | 10 4 | kept
+        taken back                              | close  | 10 4 approves; 11 4 unapproves                      |      | broken
+        asked for changes                       | close  | 10 4 approves; 11 4 asks                            |      | broken
+        reset by a push                         | close  | 10 4 approves; 11 2 resets @user4                   |      | broken
+        asked to review again                   | close  | 10 4 approves; 11 2 again @user4                    |      | broken
+        three reset at once                     | close  | 9 4 approves; 9 5 approves; 9 6 approves; 11 2 resets @user4, @user5, and @user6 | | broken
+        reset after the close                   | close  | 10 4 approves; 14 2 resets @user4                   |      | kept
+        asked for changes after the close       | close  | 10 4 approves; 14 4 asks                            |      | kept
+        given again after the close             | close  | 10 4 approves; 13 4 unapproves; 14 4 approves       | 14 4 | kept
+        gone without a note                     | merge  | 10 4 approves                                       |      | broken
+        gone without a note, at some time       | close  | 10 4 approves                                       |      | cannot tell
+        gone, and maybe a bot's                 | person | 10 4 approves                                       |      | broken
+        approved again after a reset            | merge  | 10 4 approves; 11 2 resets @user4; 14 4 approves    | 14 4 | kept
+        approved again after asking for changes | merge  | 10 4 approves; 11 4 asks; 14 4 approves             | 14 4 | kept
+        approved again, and gone without a note | merge  | 10 4 approves; 11 2 resets @user4; 14 4 approves    |      | broken
+        one of two reset                        | merge  | 10 4 approves; 10 5 approves; 11 2 resets @user4    | 10 5 | kept
+        one of two reset, and two needed        | two    | 10 4 approves; 10 5 approves; 11 2 resets @user4    | 10 5 | broken
+        one of two gone without a note          | merge  | 10 4 approves; 10 5 approves                        | 10 5 | kept
+        a reset of someone who never approved   | merge  | 10 4 approves; 11 2 resets @user9                   | 10 4 | kept
+        a comment that reads like a reset       | merge  | 10 4 approves; 11 5 quotes @user4                   | 10 4 | kept
+        asked for changes, and still listed     | merge  | 10 4 approves; 11 4 asks                            | 10 4 | broken
+        asked for changes after the merge       | merge  | 10 4 approves; 37 4 asks                            | 10 4 | kept
+        gone before that, without a note        | merge  | 10 4 approves; 37 4 asks                            |      | broken
+        taken back after the merge              | merge  | 10 4 approves; 37 4 unapproves                      |      | kept
+        taken back in the moment of the merge   | merge  | 10 4 approves; 36 4 unapproves                      |      | kept
+        given in the moment of the merge        | merge  | 36 4 approves                                       | 36 4 | broken
+        gone, then given and taken back after   | merge  | 10 4 approves; 37 4 approves; 38 4 unapproves       |      | broken
+        gone, and given again after the merge   | merge  | 10 4 approves; 37 4 approves                        | 37 4 | broken
+        the same, and when does not matter      | merged | 10 4 approves; 37 4 approves                        | 37 4 | kept
+        given before a commit, noted after it   | fresh  | 15 2 commits; 16 4 approves                         | 14 4 | broken
+        a deleted account                       | merge  | 10 1243277 approves                                 |      | cannot tell
+        a deleted account, and what another did | merge  | 10 1243277 approves; 11 1243277 asks                |      | cannot tell
+        a deleted account beside enough others  | merge  | 10 1243277 approves; 10 4 approves                  | 10 4 | kept
+        a deleted account beside too few others | two    | 10 1243277 approves; 10 4 approves                  | 10 4 | cannot tell
+        two deleted accounts                    | two    | 10 1243277 approves; 11 1243277 approves            |      | cannot tell
+        a deleted account that may be user 5    | user5  | 10 1243277 approves                                 |      | cannot tell
+        someone called ghost                    | merge  | 10 6768 approves                                    |      | broken
+        in time, and reset after the deadline   | within | 10 4 approves; 34 2 resets @user4                   |      | kept
+        in time, and asked for changes after it | within | 10 4 approves; 34 4 asks                            | 10 4 | kept
+        in time, and taken back at the deadline | within | 10 4 approves; 33 4 unapproves                      |      | broken
+        given at the deadline                   | within | 33 4 approves                                       | 33 4 | kept
+        in time, reset, and again too late      | within | 10 4 approves; 11 2 resets @user4; 34 4 approves    | 34 4 | broken
+        in time, and gone at some time          | within | 10 4 approves                                       |      | cannot tell
+        gone at some time, and merged in time   | longer | 10 4 approves                                       |      | broken
+        gone at some time, and still open       | due    | 10 4 approves                                       |      | pending
+        two in time, and one reset later        | both   | 10 4 approves; 11 5 approves; 34 2 resets @user4    | 11 5 | kept
+        two in time, and one gone at some time  | both   | 10 4 approves; 11 5 approves                        | 11 5 | cannot tell
+        in time, and a commit after the deadline | pushed | 10 4 approves; 34 2 commits                         | 10 4 | broken
+        open, and it stands                     | opened | 10 4 approves                                       | 10 4 | kept
+        open, and gone without a note           | opened | 10 4 approves                                       |      | pending
+        closed, and gone without a note         | closed | 10 4 approves                                       |      | broken";
+    for row in table.lines().skip(1) {
+        let columns = row.split('|').map(str::trim).collect::<Vec<_>>();
+        let [case, step, notes, listed, expected] = columns[..] else {
+            panic!("{row}");
+        };
+        let outcome = reviewed(step, notes, listed);
+        assert_eq!(outcome.label(), expected, "{case}: {outcome:?}");
+    }
+    assert_eq!(
+        reviewed("close", "10 4 approves", ""),
+        Outcome::CannotTell(
+            "the source does not say when the approval by gitlab:user4 was taken back".into()
+        )
+    );
+    assert_eq!(
+        reviewed("merge", "10 1243277 approves", ""),
+        Outcome::CannotTell(
+            "an approval is by an account that was deleted, and the source no longer says whether it stood".into()
+        )
+    );
+}
+
+#[test]
+fn a_withdrawn_approval_is_recorded_under_its_reviewer() {
+    let approvals = "9 4 approves; 9 5 approves; 9 1243277 approves; 11 2 resets @user4";
+    let derived = recorded("merged", approvals, "").contents.derived;
+    let withdrawn = derived
+        .entities
+        .iter()
+        .filter(|entity| entity.kind == "approval withdrawn")
+        .map(|entity| {
+            let mut links = derived.relations.iter();
+            let by = links.find(|link| link.from == entity.uid).unwrap();
+            (derived.name(&by.to), entity.occurred_at.clone())
+        })
+        .collect::<Vec<_>>();
+    // no note says when user 5's went, and nothing says that the deleted one's did.
+    assert_eq!(
+        withdrawn,
+        [("gitlab:user4", Some(hour(11))), ("gitlab:user5", None)]
+    );
 }
 
 #[test]

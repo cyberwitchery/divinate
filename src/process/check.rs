@@ -1404,35 +1404,14 @@ impl<'a> Index<'a> {
         if !matches!(outcome, Outcome::Broken(_) | Outcome::Pending(_)) {
             return Ok(outcome);
         }
-        // an account that may be a person's is not known to be a bot's either.
-        // when counting it would change the answer, there is none.
+        // if what only may count would change the answer, there is none.
         let possible = self.matching(step, target, events, bound, true)?;
-        let unsaid = possible
-            .iter()
-            .filter_map(|event| self.actors.get(event.uid.as_str()).copied())
-            .filter(|who| self.is_a_person(who).is_none())
-            .map(|who| self.derived.name(who))
-            .collect::<BTreeSet<_>>();
-        let unnamed = possible
-            .iter()
-            .find_map(|event| self.unnamed(step, target, event));
-        if unsaid.is_empty() && unnamed.is_none() {
+        let Some(doubt) = self.doubt(step, target, events, &possible) else {
             return Ok(outcome);
-        }
-        let reason = unnamed.unwrap_or_else(|| {
-            format!(
-                "{} whether {} is a person or a bot",
-                if self.accounts_as_said {
-                    "the source does not say"
-                } else {
-                    "the version of divinate that made this collection did not record"
-                },
-                unsaid.into_iter().collect::<Vec<_>>().join(" or ")
-            )
-        });
+        };
         Ok(
             match self.decided(step, target, events, &possible, closed)? {
-                Outcome::Kept | Outcome::CannotTell(_) => Outcome::CannotTell(reason),
+                Outcome::Kept | Outcome::CannotTell(_) => Outcome::CannotTell(doubt),
                 _ => outcome,
             },
         )
@@ -1452,6 +1431,53 @@ impl<'a> Index<'a> {
             return None;
         };
         Some(format!("the source does not name {whom} {}", target.name))
+    }
+
+    /// what is not known of the events that may count for a step, if anything.
+    fn doubt(
+        &self,
+        step: &Step,
+        target: &Entity,
+        events: &[&Entity],
+        possible: &[&Entity],
+    ) -> Option<String> {
+        let actor = |event: &Entity| self.actors.get(event.uid.as_str()).copied();
+        let unclear = possible
+            .iter()
+            .find(|event| self.stood(step, events, event).is_none());
+        if let Some(who) = unclear.and_then(|event| actor(event)) {
+            return Some(if self.is_a_ghost(who) {
+                "an approval is by an account that was deleted, and the source no longer says whether it stood".into()
+            } else {
+                format!(
+                    "the source does not say when the approval by {} was taken back",
+                    self.derived.name(who)
+                )
+            });
+        }
+        let unnamed = |event: &&Entity| self.unnamed(step, target, event);
+        if let Some(unnamed) = possible.iter().find_map(unnamed) {
+            return Some(unnamed);
+        }
+        // an account that may be a person's is not known to be a bot's either.
+        let unsaid = possible
+            .iter()
+            .filter(|_| step.by == Some(By::AnotherPerson))
+            .filter_map(|event| actor(event))
+            .filter(|who| self.is_a_person(who).is_none())
+            .map(|who| self.derived.name(who))
+            .collect::<BTreeSet<_>>();
+        (!unsaid.is_empty()).then(|| {
+            format!(
+                "{} whether {} is a person or a bot",
+                if self.accounts_as_said {
+                    "the source does not say"
+                } else {
+                    "the version of divinate that made this collection did not record"
+                },
+                unsaid.into_iter().collect::<Vec<_>>().join(" or ")
+            )
+        })
     }
 
     /// what the events that count for a step make of it.
@@ -1534,14 +1560,12 @@ impl<'a> Index<'a> {
         closed: Option<&str>,
     ) -> Result<Outcome> {
         Ok(if let Some(within) = &step.within {
-            let Some(opened) = events.iter().find(|event| event.kind == event::OPENED) else {
+            let Some((opened, deadline)) = time_given(step, events)? else {
                 return Ok(Outcome::CannotTell(format!(
                     "{} has no recorded opening time",
                     target.name
                 )));
             };
-            let opened = at(opened)?;
-            let deadline = opened + duration(within)?;
             // the event that completes the count is the one that must be in time.
             match needed.checked_sub(1).and_then(|last| matching.get(last)) {
                 _ if needed == 0 => Outcome::Kept,
@@ -1584,16 +1608,16 @@ impl<'a> Index<'a> {
     /// the events a step counts on one item: of its kinds, before the bound,
     /// after the last event the step names, by the actors it allows, still
     /// standing, and one per actor unless the step asks for them by name.
-    /// `unsaid` is whether an account that is not
-    /// known to be a person's or a bot's counts as a person's, and an approval
-    /// that leaves someone unnamed as one more.
+    /// `possible` is whether to count what is not known to count: an event that
+    /// may not have stood, an approval that leaves someone unnamed, or an account
+    /// that may not be a person's.
     fn matching(
         &self,
         step: &Step,
         target: &Entity,
         events: &[&'a Entity],
         bound: Option<OffsetDateTime>,
-        unsaid: bool,
+        possible: bool,
     ) -> Result<Vec<&'a Entity>> {
         let mut timed = Vec::new();
         for event in events {
@@ -1614,20 +1638,28 @@ impl<'a> Index<'a> {
         });
         let author = self.actors.get(target.uid.as_str());
         let actor = |event: &Entity| self.actors.get(event.uid.as_str()).copied();
+        let deadline = time_given(step, events)?.map(|(_, deadline)| deadline);
+        let by_then = |time| deadline.is_none_or(|deadline| time <= deadline);
         // an actor takes an event back with a later one, such as a request
-        // for changes after an approval.
+        // for changes after an approval, but not once the deadline has passed.
         let taken_back = |time: Option<OffsetDateTime>, event: &Entity| {
             let revoking = event::revoked_by(&event.kind);
             actor(event).is_some_and(|who| {
                 timed.iter().any(|(later, other)| {
-                    later.is_some_and(|later| time.is_some_and(|time| later > time))
-                        && revoking.contains(&other.kind.as_str())
+                    later.is_some_and(|later| {
+                        time.is_some_and(|time| later > time) && by_then(later)
+                    }) && revoking.contains(&other.kind.as_str())
                         && actor(other) == Some(who)
                 })
             })
         };
         // one per name is asked for, and one actor can be behind several names.
         let by_name = step.named.is_some() || step.of.is_some();
+        // a deleted account may have been anyone's, and another one's the next time.
+        let anyones = |event: &Entity| {
+            !event::revoked_by(&event.kind).is_empty()
+                && actor(event).is_some_and(|who| self.is_a_ghost(who))
+        };
         let mut seen = BTreeSet::new();
         let deployment = target.kind == kind::DEPLOYMENT;
         let by_nobody =
@@ -1643,19 +1675,22 @@ impl<'a> Index<'a> {
                         Some(&who) != author
                             && match by {
                                 By::SomeoneElse => true,
-                                By::AnotherPerson => self.is_a_person(who).unwrap_or(unsaid),
+                                By::AnotherPerson => self.is_a_person(who).unwrap_or(possible),
                                 By::Accounts(accounts) => self.is_one_of(who, accounts),
                             }
-                    })
+                    }) || anyones(event)
                 })
             })
-            .filter(|(time, event)| !taken_back(*time, event))
+            .filter(|(time, event)| anyones(event) || !taken_back(*time, event))
+            .filter(|(_, event)| self.stood(step, events, event).unwrap_or(possible))
             // several events by one actor count once. a check has no actor,
             // and each one counts.
-            .filter(|(_, event)| by_name || actor(event).is_none_or(|who| seen.insert(who)))
+            .filter(|(_, event)| {
+                by_name || anyones(event) || actor(event).is_none_or(|who| seen.insert(who))
+            })
             .map(|(_, event)| *event)
             .collect::<Vec<_>>();
-        if !unsaid {
+        if !possible {
             // somebody approved, and whoever made it can be only one of the named.
             let named = counted.iter().filter(|event| !by_nobody(event)).count();
             counted.truncate(match step.by {
@@ -1664,6 +1699,41 @@ impl<'a> Index<'a> {
             });
         }
         Ok(counted)
+    }
+
+    /// whether an event still stood when a step looks at it, apart from what took
+    /// it back at a known time. `None` when that is not known.
+    fn stood(&self, step: &Step, events: &[&Entity], event: &Entity) -> Option<bool> {
+        let revoking = event::revoked_by(&event.kind);
+        let actor = |event: &Entity| self.actors.get(event.uid.as_str()).copied();
+        let Some(who) = actor(event).filter(|_| !revoking.is_empty()) else {
+            return Some(true);
+        };
+        if self.is_a_ghost(who) {
+            return None;
+        }
+        // what has no time was taken back before the merge, or by now.
+        let merge = events.iter().find(|event| event.kind == event::MERGE);
+        let gone = merge.and_then(|merge| at(merge).ok()).unwrap_or(self.now);
+        let withdrawn = events.iter().any(|other| {
+            other.occurred_at.is_none()
+                && revoking.contains(&other.kind.as_str())
+                && actor(other) == Some(who)
+        }) && !at(event).is_ok_and(|given| given >= gone);
+        let deadline = time_given(step, events).ok().flatten();
+        match step.before.as_deref() {
+            _ if !withdrawn => Some(true),
+            None if deadline.is_some_and(|(_, deadline)| deadline < gone) => None,
+            None | Some(event::MERGE) => Some(false),
+            Some(_) => None,
+        }
+    }
+
+    /// whether an actor stands for every account its source has deleted.
+    fn is_a_ghost(&self, actor: &str) -> bool {
+        self.derived
+            .entity(actor)
+            .is_some_and(|actor| actor.native_kind == account::GHOST)
     }
 
     /// whether an actor's account is a person's and not a bot's. `None` when
@@ -1975,6 +2045,17 @@ fn host(entity: &Entity) -> &str {
 
 fn at(event: &Entity) -> Result<OffsetDateTime> {
     parse_time(event.occurred_at.as_deref().unwrap_or_default())
+}
+
+/// when an item was opened, and when the time a step gives with `within` is over.
+/// `None` when the step gives none or the record does not say when it was opened.
+fn time_given(step: &Step, events: &[&Entity]) -> Result<Option<(OffsetDateTime, OffsetDateTime)>> {
+    let opened = events.iter().find(|event| event.kind == event::OPENED);
+    let (Some(within), Some(opened)) = (&step.within, opened) else {
+        return Ok(None);
+    };
+    let opened = at(opened)?;
+    Ok(Some((opened, opened + duration(within)?)))
 }
 
 /// an outcome, or why it cannot be told.

@@ -11,9 +11,14 @@ use super::capture::{
 };
 use crate::error::Result;
 use crate::model::{account, aspect, event, kind, relation, Entity};
+use crate::parse_time;
 use crate::source::build::{find, items, list, object_id, single, Span};
 use crate::source::work::{Actor, Details, Happened, Item, Reference, Target, Work};
 use crate::transcript::Transcript;
+
+/// the account gitlab.com hands what a deleted one wrote. it is called `ghost1`
+/// there, and `ghost` is someone's own.
+const GHOST: u64 = 1_243_277;
 
 /// the issues or merge requests a listing names, by their project-level
 /// number.
@@ -315,11 +320,13 @@ fn paths(diffs: Option<&Transcript>) -> std::result::Result<Vec<String>, String>
 }
 
 pub(super) fn actor(user: &Value) -> Option<Actor> {
+    let id = user["id"].as_u64()?;
     Some(Actor {
-        id: user["id"].as_u64()?.to_string(),
+        id: id.to_string(),
         login: user["username"].as_str()?.to_owned(),
         // gitlab leaves `bot` out of some responses, such as the approvals.
         native_kind: match user["bot"].as_bool() {
+            _ if id == GHOST => account::GHOST,
             Some(true) => account::BOT,
             Some(false) => account::USER,
             None => account::UNSAID,
@@ -371,17 +378,12 @@ fn details<'a>(
             Err(reason) => details.without_checks(&reason),
         }
     }
-    for transcript in found {
+    for transcript in &found {
         let resource = transcript.contents.resource.as_str();
         for entry in entries(transcript)? {
             match resource {
                 NOTES => {
-                    let kind = if entry["system"] == Value::Bool(false) {
-                        Some(event::COMMENT)
-                    } else {
-                        system_note(entry["body"].as_str().unwrap_or_default())
-                    };
-                    if let Some(kind) = kind {
+                    if let Some(kind) = noted(&entry) {
                         events.extend(happened(kind, "note", &entry, "author", "created_at"));
                     }
                 }
@@ -394,29 +396,104 @@ fn details<'a>(
                     };
                     events.extend(happened(kind, "state", &entry, "user", "created_at"));
                 }
-                APPROVALS => {
-                    for approval in entry["approved_by"].as_array().into_iter().flatten() {
-                        let (Some(by), Some(at)) =
-                            (actor(&approval["user"]), approval["approved_at"].as_str())
-                        else {
-                            continue;
-                        };
-                        events.push(Happened {
-                            kind: event::APPROVAL,
-                            id: format!("approval/{}/{}", item["id"], by.id),
-                            at: Some(at.into()),
-                            actor: Some(by),
-                            name: None,
-                        });
-                    }
-                }
                 CLOSED_BY => details.references.extend(closing(&entry, project_id)),
                 _ => {}
             }
         }
     }
+    if let (kind::CHANGE, [notes, _, list]) = (of, &found[..]) {
+        approvals(item, &entries(notes)?, &entries(list)?, &mut events);
+    }
     details.events = Ok(events);
     Ok(details)
+}
+
+/// add what gitlab's list of approvals says to what the notes told. on a merged
+/// merge request it has the ones that stood at the merge.
+fn approvals(change: &Value, notes: &[Value], list: &[Value], events: &mut Vec<Happened>) {
+    let moment = |at: Option<&str>| at.and_then(|at| parse_time(at).ok());
+    let listed = list
+        .iter()
+        .flat_map(|entry| entry["approved_by"].as_array().into_iter().flatten())
+        .collect::<Vec<_>>();
+    let approvers = notes
+        .iter()
+        .filter(|note| noted(note) == Some(event::APPROVAL))
+        .map(|note| &note["author"])
+        .chain(listed.iter().map(|approval| &approval["user"]))
+        .filter_map(|user| Some((user["username"].as_str()?, user)))
+        .collect::<BTreeMap<_, _>>();
+    for note in notes {
+        let named = taken_from(note).into_iter();
+        for by in named.filter_map(|name| actor(approvers.get(name)?)) {
+            if let Some(taken) = happened(
+                event::APPROVAL_WITHDRAWN,
+                "note",
+                note,
+                "author",
+                "created_at",
+            ) {
+                events.push(Happened {
+                    id: format!("{}/{}", taken.id, by.id),
+                    actor: Some(by),
+                    ..taken
+                });
+            }
+        }
+    }
+    let merged = events
+        .iter()
+        .find(|event| event.kind == event::MERGE)
+        .and_then(|merge| moment(merge.at.as_deref()));
+    // until december 2023, approvals could be given and taken back after the merge.
+    let before_merge = |at: &_| merged.is_none_or(|merged| *at < merged);
+    let mut standing = BTreeSet::new();
+    for approval in listed {
+        let Some(by) = actor(&approval["user"]) else {
+            continue;
+        };
+        let given = approval["approved_at"].as_str();
+        if moment(given).as_ref().is_none_or(before_merge) {
+            standing.insert(by.id.clone());
+        }
+        if let Some(given) = given {
+            // gitlab writes the note of an approval later than it was given.
+            events.retain(|event| {
+                event.kind != event::APPROVAL
+                    || event.actor.as_ref().is_none_or(|who| who.id != by.id)
+                    || moment(event.at.as_deref()) < moment(Some(given))
+            });
+            let id = format!("approval/{}/{}", change["id"], by.id);
+            events.push(Happened::new(event::APPROVAL, id, given).by(Some(by)));
+        }
+    }
+    for by in approvers.into_values().filter_map(actor) {
+        if by.native_kind == account::GHOST || standing.contains(&by.id) {
+            continue;
+        }
+        let times = |kinds: &[&str]| {
+            events
+                .iter()
+                .filter(|event| kinds.contains(&event.kind))
+                .filter(|event| event.actor.as_ref().is_some_and(|who| who.id == by.id))
+                .filter_map(|event| moment(event.at.as_deref()))
+                .collect::<Vec<_>>()
+        };
+        let given = times(&[event::APPROVAL]);
+        let Some(newest) = given.iter().copied().filter(before_merge).max() else {
+            continue;
+        };
+        let again = given.into_iter().filter(|at| *at > newest).min();
+        let asked = times(&[event::CHANGES_REQUESTED]);
+        let told = times(&[event::APPROVAL_WITHDRAWN])
+            .into_iter()
+            .chain(asked.into_iter().filter(before_merge))
+            .any(|taken| taken > newest && again.is_none_or(|again| taken < again));
+        if !told {
+            let id = format!("withdrawn/{}/{}", change["id"], by.id);
+            events.push(Happened::untimed(event::APPROVAL_WITHDRAWN, id).by(Some(by)));
+        }
+    }
 }
 
 /// how the checks on a merge request ended: each pipeline on its newest commit
@@ -467,21 +544,43 @@ fn check(entry: &Value, prefix: &str, at: &str, name: Option<&str>) -> Option<Ha
     Some(Happened::new(kind, id, entry[at].as_str()?).named(name))
 }
 
-/// what a system note records, for what gitlab keeps nowhere else: the
-/// approvals given and taken back over time, and when commits were added.
-/// gitlab.com writes these notes in english. closing and merging are read
-/// from the state events instead.
-fn system_note(body: &str) -> Option<&'static str> {
-    let line = body.lines().next().unwrap_or_default();
+/// what a note records: a comment, or for a system note, which gitlab.com writes
+/// in english, what gitlab keeps nowhere else. closing and merging are read from
+/// the state events instead.
+fn noted(note: &Value) -> Option<&'static str> {
+    if note["system"] == Value::Bool(false) {
+        return Some(event::COMMENT);
+    }
+    let line = first_line(note);
     if line == "approved this merge request" {
         Some(event::APPROVAL)
     } else if line == "unapproved this merge request" {
         Some(event::APPROVAL_WITHDRAWN)
+    } else if line == "requested changes" {
+        Some(event::CHANGES_REQUESTED)
     } else if line.starts_with("added ") && line.contains(" commit") {
         Some(event::COMMIT)
     } else {
         None
     }
+}
+
+/// the names of the accounts whose approval a system note says is gone because
+/// of what someone else did: a push, or asking them for another review.
+fn taken_from(note: &Value) -> Vec<&str> {
+    let between = |start: &str, end: &str| first_line(note).strip_prefix(start)?.strip_suffix(end);
+    between("reset approvals from ", " by pushing to the branch")
+        .or_else(|| between("requested review from ", " and removed approval"))
+        .filter(|_| note["system"] == Value::Bool(true))
+        .into_iter()
+        .flat_map(|names| names.split([',', ' ']))
+        .filter_map(|name| name.strip_prefix('@'))
+        .collect()
+}
+
+fn first_line(note: &Value) -> &str {
+    let body = note["body"].as_str().unwrap_or_default();
+    body.lines().next().unwrap_or_default()
 }
 
 /// the entries of a reading: the items of its lists, or its one object.

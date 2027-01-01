@@ -41,6 +41,8 @@ pub mod account {
     pub const BOT: &str = "bot";
     /// an account whose source did not say which of the two it is.
     pub const UNSAID: &str = "account";
+    /// the one account a source puts in the place of every deleted one.
+    pub const GHOST: &str = "ghost";
 }
 
 /// kinds of event that mean the same in every source that has them.
@@ -52,7 +54,8 @@ pub mod event {
     pub const MERGE: &str = "merge";
     pub const APPROVAL: &str = "approval";
     pub const CHANGES_REQUESTED: &str = "changes requested";
-    /// a reviewer's approval was taken back, by them or by someone else.
+    /// a reviewer's approval was taken back, by them or by someone else. without
+    /// a time, it was after the approval and before the merge, if there is one.
     pub const APPROVAL_WITHDRAWN: &str = "approval withdrawn";
     /// a commit was added to a change.
     pub const COMMIT: &str = "commit";
